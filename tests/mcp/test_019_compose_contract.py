@@ -45,10 +45,43 @@ def test_compose_has_core_and_observability_services() -> None:
     services = _services()
     # `prometheus` and `grafana` exist only behind the profile: plain `up` still
     # starts the three core services and nothing else.
-    assert {"postgres", "notekeeper-mcp", "notekeeper-bot"} <= set(services)
+    assert {"postgres", "notekeeper-embed", "notekeeper-mcp", "notekeeper-bot"} <= set(services)
     assert {"prometheus", "grafana"} <= set(services)
     for name in ("prometheus", "grafana"):
         assert 'profiles: ["observability"]' in services[name]
+
+
+def test_embed_service_is_pinned_and_mounts_the_model() -> None:
+    """Task 025: the embedder is part of the stack, and its GGUF stays on the host."""
+    embed = _services()["notekeeper-embed"]
+    assert re.search(r"image: ghcr\.io/ggml-org/llama\.cpp:server-cuda@sha256:[0-9a-f]{64}", embed)
+    assert "${EMBED_GGUF_HOST_PATH:?" in embed  # fail fast, like TG_BOT_TOKEN
+    assert ":/models:ro" in embed
+    assert "--embedding" in embed
+    # llama.cpp answers /health only once the model is loaded: that is the condition
+    # `notekeeper-mcp` waits for before it starts indexing.
+    assert "curl -f http://127.0.0.1:8080/health" in embed
+
+
+def test_mcp_reads_embeddings_from_the_stack() -> None:
+    mcp = _services()["notekeeper-mcp"]
+    assert "AI_EMBED_URL: http://notekeeper-embed:8080/v1/embeddings" in mcp
+    assert "6970" not in mcp  # no dependency on a host-side embedder any more
+    healthy = re.compile(r"notekeeper-embed:\s*\{\s*condition:\s*service_healthy\s*\}")
+    assert healthy.search(mcp)
+
+
+def test_env_example_documents_the_embedding_setup() -> None:
+    text = _text(ENV_EXAMPLE)
+    for line in (
+        "AI_EMBED_MODEL=qwen3-embedding-0.6b",
+        "AI_EMBED_PREFIX_DOCUMENT=",
+        "AI_EMBED_PREFIX_QUERY=",
+        "EMBED_GGUF_HOST_PATH=",
+        "EMBED_GGUF_FILE=",
+    ):
+        assert line in text
+    assert "VECTOR(1024)" in text  # the column the model has to fit
 
 
 def test_mcp_dsn_points_at_service_name() -> None:

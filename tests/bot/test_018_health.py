@@ -116,6 +116,14 @@ class _FakeIndexer:
         return 0
 
 
+class _FakeEmbedder:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def check(self) -> None:
+        pass  # the dimension probe; its policy is covered in tests/mcp
+
+
 class _FakeGit:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -150,7 +158,9 @@ async def test_lifespan_publishes_and_clears_runtime(
         db_dsn="postgresql://notekeeper:pw@127.0.0.1:5432/notekeeper",
         ai_embed_url="http://127.0.0.1:6970/v1/embeddings",
         ai_embed_api_key="",
-        ai_embed_model="nomic-embed-text-v1.5",
+        ai_embed_model="qwen3-embedding-0.6b",
+        ai_embed_prefix_document="",
+        ai_embed_prefix_query="",
         embed_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
         vault_wikilinks=False,
@@ -165,7 +175,7 @@ async def test_lifespan_publishes_and_clears_runtime(
     monkeypatch.setattr(mcp_server, "load_settings", lambda: settings)
     monkeypatch.setattr(mcp_server, "apply_migrations", _noop)
     monkeypatch.setattr(mcp_server, "create_pool", _pool)
-    monkeypatch.setattr(mcp_server, "EmbeddingClient", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mcp_server, "EmbeddingClient", _FakeEmbedder)
     monkeypatch.setattr(mcp_server, "VaultIndexer", _FakeIndexer)
     monkeypatch.setattr(mcp_server, "GitSync", _FakeGit)
     monkeypatch.setattr(mcp_server, "WatcherService", _FakeWatcher)

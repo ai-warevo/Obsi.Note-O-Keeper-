@@ -11,7 +11,7 @@
 ### Functional Requirements (FR)
 * **FR-A1 (Live & Startup Indexing):** Sync `.md` files on startup (via `sha256` diff) and in real time via `watchdog`.
 * **FR-A2 (Heading-Aware Chunking):** Split `.md` files by `H1`–`H3` headings while preserving heading breadcrumbs (`Title > H2 > H3`), YAML frontmatter, `#tags`, and relative Markdown links; `[[wikilinks]]` are opt-in via `VAULT_WIKILINKS` (default off), ignoring `#` inside fenced code blocks. No chunk exceeds 1,200 characters: a longer section is cut at paragraph boundaries into chunks that share its breadcrumb, so every chunk fits one embedding input. Storage is asymmetric on purpose: a Markdown link is stored as a jail-safe vault-relative `.md` path (`[MCP](../mcp.md)` in `Areas/it/README.md` → `Areas/mcp.md`, ready for `read_note`), a wikilink as a bare note name only Obsidian's index can resolve; images, other schemes, non-`.md` targets, anchors and links that would climb out of the vault contribute nothing.
-* **FR-A3 (Hybrid Retrieval):** Combine `pgvector` cosine similarity (768d) and PostgreSQL `tsvector` full-text search (Russian + English) via Reciprocal Rank Fusion (RRF).
+* **FR-A3 (Hybrid Retrieval):** Combine `pgvector` cosine similarity (1024d, Qwen3-Embedding-0.6B) and PostgreSQL `tsvector` full-text search (Russian + English) via Reciprocal Rank Fusion (RRF).
 * **FR-A4 (Granular Markdown Mutations):** Provide `search_vault`, `read_note`, `create_note`, `append_to_note`, `update_section`, and `delete_note`, framing all returned note content in `<vault_note>` tags against prompt injection.
 * **FR-A5 (Local Git Commit + Built-in Background Sync):** Auto-commit every tool mutation locally with caller attribution (`mcp(<X-Client>): <action> <path>`). Run a single async background task inside `notekeeper_mcp` (`VAULT_GIT_SYNC_INTERVAL_SEC`, default `300s`, disabled if no remote is configured) that acquires `git_lock` and executes `git pull --rebase --autostash` followed by `git push`. On rebase conflict, immediately run `git rebase --abort` and log an `ERROR` without leaving conflict markers in `.md` files.
 * **FR-B1 (Single-User Auth):** Lock `notekeeper_bot` strictly to the `TG_ALLOWED_USER_IDS` allow-list.
@@ -67,12 +67,12 @@ graph TB
 
     subgraph LocalAI [Local Inference Endpoints]
         LLM[llama.cpp :6969]
-        Embed[nomic-embed-text-v1.5 :6970]
+        Embed[notekeeper-embed: Qwen3-Embedding-0.6B :6971]
     end
 
     Graph -->|AsyncOpenAI Chat Completions| LLM
-    Chunker -->|search_document: ...| Embed
-    Tools -->|search_query: ...| Embed
+    Chunker -->|AI_EMBED_PREFIX_DOCUMENT| Embed
+    Tools -->|AI_EMBED_PREFIX_QUERY| Embed
 ~~~
 
 ---
@@ -169,10 +169,10 @@ Obsi.Note-O-Keeper/
 │   │   ├── markdown_ast.py            # Heading-aware chunker (H1-H3), frontmatter, tags, links: relative Markdown (wikilinks behind VAULT_WIKILINKS)
 │   │   └── section_patcher.py         # extract_section, append_to_section, replace_section, unified diff
 │   ├── notekeeper_mcp/                # Layer 1 (Server — depends ONLY on notekeeper_core)
-│   │   ├── config.py                  # Pydantic Settings (VAULT_ROOT, DB_DSN, AI_EMBED_URL, VAULT_GIT_SYNC_INTERVAL_SEC, VAULT_WIKILINKS)
+│   │   ├── config.py                  # Pydantic Settings (VAULT_ROOT, DB_DSN, AI_EMBED_*, VAULT_GIT_SYNC_INTERVAL_SEC, VAULT_WIKILINKS)
 │   │   ├── storage/
 │   │   │   ├── repository.py          # asyncpg pool, SHA-256 incremental upsert, RRF hybrid query
-│   │   │   └── embedder.py            # Async HTTP client to :6970 (search_document / search_query)
+│   │   │   └── embedder.py            # Async HTTP client to the embedder; prefixes come from AI_EMBED_PREFIX_*
 │   │   ├── vault/
 │   │   │   ├── mutator.py             # Per-file asyncio.Lock, atomic temp+replace, .trash/ soft-delete
 │   │   │   └── git_sync.py            # Global git_lock, local auto-commit, background pull --rebase / push
@@ -212,7 +212,7 @@ Obsi.Note-O-Keeper/
 ### Flow A: Indexing & File Synchronization (Disk -> PostgreSQL)
 1. **Startup Reconciliation (`indexer/watcher.py`):** Scans all `*.md` files under `VAULT_ROOT` (excluding `.git`, `.obsidian`, `.trash`), computes `file_sha256`, and compares against `indexed_files`. Unchanged files are skipped; deleted files are purged via `ON DELETE CASCADE`.
 2. **AST Chunking (`notekeeper_core/markdown_ast.py`):** Parses modified files into sections by `H1`–`H3` headings (ignoring `#` inside fenced code blocks), attaches heading breadcrumbs (`Note > H2 > H3`), extracts YAML/inline `#tags`, relative Markdown links (vault-resolved `.md` paths) and, when `VAULT_WIKILINKS` is on, `[[wikilinks]]`, computes per-chunk `content_hash`, and cuts a section over 1,200 characters (`chunk_split.py`) into runs that share its breadcrumb, so every chunk fits one embedding input.
-3. **Delta Embedding (`storage/embedder.py`):** Fetches existing chunk hashes from Postgres and sends **only** new or modified chunks (prefixed with `"search_document: "`) to `nomic-embed-text-v1.5` (`:6970`).
+3. **Delta Embedding (`storage/embedder.py`):** Fetches existing chunk hashes from Postgres and sends **only** new or modified chunks (behind `AI_EMBED_PREFIX_DOCUMENT`) to the embedder of the stack (`notekeeper-embed`, llama.cpp serving Qwen3-Embedding-0.6B, 1024 dimensions). A startup whose `AI_EMBED_MODEL` differs from `index_metadata.embedding_model` purges the whole index first: two models' vectors must never share the column (task 025).
 4. **Live Watchdog & Git Pull:** `watchdog` listens for `inotify` events (including changes pulled from remote Git by `vault/git_sync.py`), debounces bursts for `300 ms`, and triggers steps 2–3.
 
 ### Flow B: Query & Safe Mutation (Telegram -> LangGraph -> MCP -> Disk)

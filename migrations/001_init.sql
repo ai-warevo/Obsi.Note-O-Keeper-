@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS note_chunks (
     content_hash    CHAR(64) NOT NULL,
     tags            TEXT[] NOT NULL DEFAULT '{}',
     outgoing_links  TEXT[] NOT NULL DEFAULT '{}',
-    embedding       VECTOR(768) NOT NULL,
+    embedding       VECTOR(1024) NOT NULL,
     fts_vector      TSVECTOR GENERATED ALWAYS AS (
                         setweight(to_tsvector('russian', coalesce(heading_path, '')), 'A') ||
                         setweight(to_tsvector('russian', coalesce(content, '')), 'B') ||
@@ -29,6 +29,29 @@ CREATE TABLE IF NOT EXISTS note_chunks (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (file_path, chunk_index)
 );
+
+-- The model the vectors in `note_chunks` were built with (task 025 decision 3): a
+-- startup that finds a different `AI_EMBED_MODEL` purges and re-embeds the whole index
+-- instead of serving cosine distances between two models' vectors. One row, `id = TRUE`.
+CREATE TABLE IF NOT EXISTS index_metadata (
+    id              BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    embedding_model TEXT NOT NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- An index built at another dimension is derived data: the vault rebuilds it. The
+-- `atttypmod` of a `VECTOR(n)` column is `n`, so this runs once per shape change.
+DO $$
+BEGIN
+    IF (SELECT atttypmod FROM pg_attribute
+        WHERE attrelid = 'note_chunks'::regclass AND attname = 'embedding') <> 1024 THEN
+        DELETE FROM indexed_files;  -- cascades into note_chunks: NOT NULL needs no rows
+        ALTER TABLE note_chunks DROP COLUMN embedding;
+        ALTER TABLE note_chunks ADD COLUMN embedding VECTOR(1024) NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_chunks_embedding
+            ON note_chunks USING hnsw (embedding vector_cosine_ops);
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON note_chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_chunks_fts       ON note_chunks USING gin (fts_vector);

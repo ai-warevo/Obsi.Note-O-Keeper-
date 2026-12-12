@@ -10,6 +10,13 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Qwen3-Embedding's documented retrieval instruction. It is a *query* prefix: the same
+# model embeds documents bare. Measured on the real vault (task 025): the instruction
+# lifts recall@5 from 0.477 to 0.615, so it ships as the default rather than as advice.
+QUERY_INSTRUCT = (
+    "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
+)
+
 
 class Settings(BaseSettings):
     """Configuration for the MCP server; see `.env.example` for the full list."""
@@ -25,11 +32,19 @@ class Settings(BaseSettings):
         default="postgresql://notekeeper_user:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper_db"
     )
 
-    ai_embed_url: str = Field(default="http://127.0.0.1:6970/v1/embeddings")
+    # The `notekeeper-embed` compose service publishes its llama.cpp server on loopback;
+    # inside the compose network the MCP container reads it over the service name.
+    ai_embed_url: str = Field(default="http://127.0.0.1:6971/v1/embeddings")
     # Bearer token for an embeddings API that needs one. Empty = no auth header.
     ai_embed_api_key: str = Field(default="")
-    # Must be an embedding model producing `EMBEDDING_DIM`-dimensional vectors.
-    ai_embed_model: str = Field(default="nomic-embed-text-v1.5")
+    # Must produce `EMBEDDING_DIM`-dimensional vectors; the index is re-embedded from
+    # scratch whenever this name differs from the one the stored vectors were built with.
+    ai_embed_model: str = Field(default="qwen3-embedding-0.6b")
+    # The configured model's own prefixes. They are not interchangeable between models:
+    # nomic wants `search_document: ` / `search_query: `, e5 wants `passage: ` / `query: `,
+    # Qwen3 wants none on the document side.
+    ai_embed_prefix_document: str = Field(default="")
+    ai_embed_prefix_query: str = Field(default=QUERY_INSTRUCT)
     embed_timeout_sec: float = Field(default=30.0)
 
     mcp_host: str = Field(default="0.0.0.0")

@@ -7,6 +7,7 @@ from pathlib import Path
 import asyncpg
 import pytest
 
+from notekeeper_mcp.storage.embedder import EMBEDDING_DIM
 from notekeeper_mcp.storage.repository import (
     apply_migrations,
     create_pool,
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "001_init.sql"
-EMBEDDING = [0.5] * 768
+EMBEDDING = [0.5] * EMBEDDING_DIM
 FILE_PATH = "note.md"
 
 
@@ -31,7 +32,7 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     await apply_migrations(DSN, MIGRATIONS)  # schema first: the pool's codec needs `vector`
     pool = await create_pool(DSN)
     try:
-        await pool.execute("TRUNCATE note_chunks, indexed_files")
+        await pool.execute("TRUNCATE note_chunks, indexed_files, index_metadata")
         yield pool
     finally:
         await pool.close()
@@ -130,8 +131,8 @@ async def test_vector_column_accepts_list_of_floats(pool: asyncpg.Pool) -> None:
 
 async def test_embedding_dimension_is_enforced(pool: asyncpg.Pool) -> None:
     await _insert_file(pool, FILE_PATH)
-    with pytest.raises(asyncpg.PostgresError, match="768 dimensions"):
-        await _insert_chunk(pool, embedding=[0.5] * 767)
+    with pytest.raises(asyncpg.PostgresError, match=f"{EMBEDDING_DIM} dimensions"):
+        await _insert_chunk(pool, embedding=[0.5] * (EMBEDDING_DIM - 1))
 
 
 async def test_unique_file_path_chunk_index_constraint(pool: asyncpg.Pool) -> None:

@@ -1,5 +1,6 @@
 # Single PostgreSQL 17 + pgvector database for both `notekeeper_mcp` and `notekeeper_bot`,
-# plus the two application services. `docker compose up -d` starts the whole stack.
+# an embedding server, and the two application services. `docker compose up -d` starts
+# the whole stack.
 # `prometheus` and `grafana` sit behind the `observability` profile:
 # `docker compose --profile observability up -d` opts in (Grafana on 127.0.0.1:3000).
 # `.env` (git-ignored) supplies secrets, names the vault (`VAULT_ROOT`: its host path is
@@ -19,6 +20,50 @@ services:
       timeout: 5s
       retries: 10
 
+  notekeeper-embed:
+    # llama.cpp serving the embedding model, pinned by digest like every other image.
+    # The vault is not the only host state this stack reads: a GGUF is too big for the
+    # image and carries its own licence, so it is bind-mounted from the daemon's
+    # filesystem, exactly like `VAULT_HOST_PATH` (`EMBED_GGUF_HOST_PATH` + `EMBED_GGUF_FILE`).
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --embedding
+      # Qwen3-Embedding is a decoder: it pools the *last* token, not the mean.
+      - --pooling
+      - last
+      - -fa
+      - "on"
+      - -m
+      - "/models/${EMBED_GGUF_FILE:?set EMBED_GGUF_HOST_PATH and EMBED_GGUF_FILE in .env}"
+      - --alias
+      # The name `AI_EMBED_MODEL` sends; both sides must agree or the indexer re-embeds
+      # the vault on every start (the model-change check in the indexer).
+      - ${AI_EMBED_MODEL:-qwen3-embedding-0.6b}
+      - -c
+      - "4096"
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+    volumes: ["${EMBED_GGUF_HOST_PATH:?set EMBED_GGUF_HOST_PATH in .env}:/models:ro"]
+    # Loopback only: `uv run python -m notekeeper_mcp` and a human with curl use it;
+    # `notekeeper-mcp` reaches the same server over the compose network, unpublished.
+    ports: ["127.0.0.1:6971:8080"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
   notekeeper-mcp:
     # `build:` stays for local development; the built image carries the release name,
     # which is also what `.github/workflows/on_wfd__release.yml` pushes to GHCR
@@ -30,8 +75,12 @@ services:
       VAULT_ROOT: /vault
       # Service names are the compose DNS names: `postgres`, never localhost.
       DB_DSN: postgresql://${DB_USER:-notekeeper_user}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper_db}
-      # llama.cpp embeddings run on the host, not in a container.
-      AI_EMBED_URL: http://host.docker.internal:6970/v1/embeddings
+      # The embedder is part of this stack (`notekeeper-embed`); like the bot's
+      # `AI_LLM_URL` this URL is compose-only, and `.env`'s `AI_EMBED_URL` is for `uv run`.
+      AI_EMBED_URL: http://notekeeper-embed:8080/v1/embeddings
+      AI_EMBED_MODEL: ${AI_EMBED_MODEL:-qwen3-embedding-0.6b}
+      AI_EMBED_PREFIX_DOCUMENT: ${AI_EMBED_PREFIX_DOCUMENT:-}
+      AI_EMBED_PREFIX_QUERY: ${AI_EMBED_PREFIX_QUERY:-}
       MCP_HOST: 0.0.0.0
       MCP_PORT: "4242"
       VAULT_GIT_SYNC_INTERVAL_SEC: "300"
@@ -50,7 +99,6 @@ services:
     volumes: ["${VAULT_HOST_PATH:-${VAULT_ROOT:-./vault}}:/vault"]
     # `exec` hands `docker stop`'s SIGTERM to the server, so the lifespan shuts down cleanly.
     command: ["sh", "-c", "git config --global --add safe.directory /vault && exec python -m notekeeper_mcp"]
-    extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:4242/health',timeout=3)\""]
       interval: 30s
@@ -58,6 +106,9 @@ services:
       retries: 3
     depends_on:
       postgres: { condition: service_healthy }
+      # The startup reconcile embeds before `/health` turns 200, so the embedder must
+      # answer first; a model still loading would otherwise leave the index unbuilt.
+      notekeeper-embed: { condition: service_healthy }
     restart: unless-stopped
 
   notekeeper-bot:

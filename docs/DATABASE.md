@@ -28,7 +28,7 @@ CREATE TABLE note_chunks (
     content_hash    CHAR(64) NOT NULL,
     tags            TEXT[] NOT NULL DEFAULT '{}',
     outgoing_links  TEXT[] NOT NULL DEFAULT '{}',
-    embedding       VECTOR(768) NOT NULL,
+    embedding       VECTOR(1024) NOT NULL,
     fts_vector      TSVECTOR GENERATED ALWAYS AS (
                         setweight(to_tsvector('russian', coalesce(heading_path, '')), 'A') ||
                         setweight(to_tsvector('russian', coalesce(content, '')), 'B') ||
@@ -36,6 +36,12 @@ CREATE TABLE note_chunks (
                     ) STORED,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (file_path, chunk_index)
+);
+
+CREATE TABLE index_metadata (
+    id              BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),   -- exactly one row
+    embedding_model TEXT NOT NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_chunks_embedding ON note_chunks USING hnsw (embedding vector_cosine_ops);
@@ -70,12 +76,28 @@ CREATE INDEX IF NOT EXISTS idx_llm_traces_trace_id ON llm_traces(trace_id);
 1. Compute `file_sha256`. If it matches `indexed_files.file_sha256`, skip immediately.
 2. Parse note into chunks via `notekeeper_core`. Compute `content_hash = sha256(heading_path + "\n" + content)` for each chunk. No chunk is longer than 1,200 characters (`MAX_CHUNK_CHARS`): a longer section is cut at paragraph boundaries into chunks that share its breadcrumb, because the embedding server rejects an input over its batch (llama.cpp: `--ubatch-size`, 2048 tokens) and would leave the whole note unindexed.
 3. Load existing `(chunk_index, content_hash, embedding)` rows for `file_path`.
-4. Call the embedding server (`:6970`, prefix `"search_document: "`) **only** for chunks whose `content_hash` changed or is new.
+4. Call the embedding server (the `notekeeper-embed` service, `AI_EMBED_PREFIX_DOCUMENT`) **only** for chunks whose `content_hash` changed or is new.
 5. Upsert all chunks in a single transaction and delete trailing rows where `chunk_index >= new_chunk_count`.
+
+**Model identity.** `index_metadata.embedding_model` names the model the stored vectors
+were built with. On startup, when `AI_EMBED_MODEL` differs (or the row is missing on a
+non-empty index), the indexer deletes every `indexed_files` row — `note_chunks` follows
+by `ON DELETE CASCADE` — records the new name and re-embeds the whole vault. Vectors of
+two models have no shared geometry: mixed into one column, every cosine distance is
+noise. The same startup probes the server once and refuses to run when the model's
+vectors do not fit `VECTOR(1024)` (the message names both numbers). A rename of a
+`VECTOR` column is not a setting: `migrations/001_init.sql` rebuilds the column and the
+index when the stored shape differs, and the vault rebuilds the rows.
 
 ## 4. Hybrid Search Query (Reciprocal Rank Fusion)
 * Run two candidate CTEs (`LIMIT 20` each), optionally pre-filtered by `tags @> ARRAY[$tag]` and `file_path LIKE $folder || '%'`:
   1. **Vector CTE:** `ORDER BY embedding <=> $query_vec ASC`
   2. **Full-Text CTE:** `WHERE fts_vector @@ (websearch_to_tsquery('russian', $q) || websearch_to_tsquery('english', $q)) ORDER BY ts_rank_cd(...) DESC`
+* Rank each candidate set in a *second* CTE, over the twenty rows already materialised
+  (`row_number() OVER (ORDER BY distance)`), never inside the candidate CTE itself. A
+  window over the whole table lets PostgreSQL answer it with pgvector's HNSW index scan,
+  which under-fetches: measured on the real vault (task 025) it dropped the true nearest
+  neighbour and returned chunks from outside the true top 20, so the fusion re-ranked
+  notes the embedder had never found.
 * Merge using RRF with `k = 60`: `score = COALESCE(1.0 / (60 + vec_rank), 0) + COALESCE(1.0 / (60 + fts_rank), 0)`.
 * Return top `limit` (default `5`, max `20`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk (a chunk is at most 1,200 characters, so nothing is cut).

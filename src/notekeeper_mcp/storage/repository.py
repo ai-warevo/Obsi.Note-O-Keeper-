@@ -37,34 +37,44 @@ SET heading_path = EXCLUDED.heading_path, content = EXCLUDED.content,
 
 _DELETE_TRAILING_SQL = "DELETE FROM note_chunks WHERE file_path = $1 AND chunk_index >= $2"
 
-# Reciprocal Rank Fusion (`docs/DATABASE.md` §4). Both candidate CTEs are capped at
-# 20 rows; `FULL JOIN` + `COALESCE(v.id, f.id)` keeps a chunk that only one signal
-# found. `k = 60` is the documented RRF constant, so it stays a literal.
+# Reciprocal Rank Fusion (`docs/DATABASE.md` §4). Each candidate CTE is capped at 20
+# rows; `FULL JOIN` + `COALESCE(v.id, f.id)` keeps a chunk that only one signal found.
+# `k = 60` is the documented RRF constant, so it stays a literal.
+#
+# The rank is a second step, over the *materialised* 20 rows, for a reason measured in
+# task 025: `row_number() OVER (ORDER BY embedding <=> $1)` inside the candidate CTE
+# makes Postgres satisfy that window with pgvector's HNSW index scan, and the scan then
+# under-fetches — it dropped the true nearest neighbour and returned chunks outside the
+# true top 20 (identical data, ef_search = 40). Ranking the already-limited set cannot
+# take that path and is exact.
 _SEARCH_SQL = """
 WITH q AS (
     SELECT websearch_to_tsquery('russian', $2) || websearch_to_tsquery('english', $2) AS tsq
 ),
 vec AS (
-    SELECT nc.id, row_number() OVER (ORDER BY nc.embedding <=> $1::vector) AS rn
+    SELECT nc.id, nc.embedding <=> $1::vector AS distance
     FROM note_chunks nc, q
     WHERE ($3 = '' OR nc.tags @> ARRAY[$3])
       AND ($4 = '' OR nc.file_path LIKE $4 || '%')
-    ORDER BY nc.embedding <=> $1::vector
+    ORDER BY distance
     LIMIT 20
 ),
 fts AS (
-    SELECT nc.id, row_number() OVER (ORDER BY ts_rank_cd(nc.fts_vector, q.tsq) DESC) AS rn
+    SELECT nc.id, ts_rank_cd(nc.fts_vector, q.tsq) AS weight
     FROM note_chunks nc, q
     WHERE nc.fts_vector @@ q.tsq
       AND ($3 = '' OR nc.tags @> ARRAY[$3])
       AND ($4 = '' OR nc.file_path LIKE $4 || '%')
+    ORDER BY weight DESC
     LIMIT 20
-)
+),
+vec_ranked AS (SELECT id, row_number() OVER (ORDER BY distance) AS rn FROM vec),
+fts_ranked AS (SELECT id, row_number() OVER (ORDER BY weight DESC) AS rn FROM fts)
 SELECT nc.file_path, nc.heading_path, left(nc.content, 1500) AS snippet,
        nc.tags, nc.outgoing_links,
        COALESCE(1.0 / (60 + v.rn), 0) + COALESCE(1.0 / (60 + f.rn), 0) AS score
-FROM vec v
-FULL JOIN fts f USING (id)
+FROM vec_ranked v
+FULL JOIN fts_ranked f USING (id)
 JOIN note_chunks nc ON nc.id = COALESCE(v.id, f.id)
 ORDER BY score DESC
 LIMIT $5
@@ -83,6 +93,10 @@ async def create_pool(dsn: str) -> asyncpg.Pool:
 async def apply_migrations(dsn: str, sql_path: Path) -> None:
     """Execute `migrations/001_init.sql`. Idempotent: safe to call on every startup.
 
+    One file, not a numbered ledger: every statement is `IF NOT EXISTS` or guarded, so
+    re-running it is a no-op — including the block that rebuilds an index created with
+    another embedding dimension.
+
     Uses its own connection and must run *before* `create_pool()`: the pool's
     `init` callback registers the `vector` codec, which does not exist yet on a
     fresh database (the DDL below does not pass any `vector` parameter).
@@ -98,6 +112,30 @@ async def apply_migrations(dsn: str, sql_path: Path) -> None:
 def file_sha256(data: bytes) -> str:
     """Content hash of a whole note file, used to skip unchanged files."""
     return hashlib.sha256(data).hexdigest()
+
+
+async def get_embedding_model(pool: asyncpg.Pool) -> str | None:
+    """The model the stored vectors were built with; `None` on a fresh index."""
+    model: str | None = await pool.fetchval("SELECT embedding_model FROM index_metadata WHERE id")
+    return model
+
+
+async def set_embedding_model(pool: asyncpg.Pool, model: str) -> None:
+    """Record the model of the vectors now in `note_chunks` (one row, `id = TRUE`)."""
+    await pool.execute(
+        """
+        INSERT INTO index_metadata (id, embedding_model) VALUES (TRUE, $1)
+        ON CONFLICT (id) DO UPDATE
+        SET embedding_model = EXCLUDED.embedding_model, updated_at = now()
+        """,
+        model,
+    )
+
+
+async def purge_index(pool: asyncpg.Pool) -> int:
+    """Empty the index: `note_chunks` follows `indexed_files` via ON DELETE CASCADE."""
+    rows = await pool.fetch("DELETE FROM indexed_files RETURNING file_path")
+    return len(rows)
 
 
 async def get_file_sha256(pool: asyncpg.Pool, file_path: str) -> str | None:

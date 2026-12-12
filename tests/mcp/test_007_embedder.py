@@ -1,14 +1,22 @@
-"""Unit tests for the embedding client (task 007). No network: `httpx.MockTransport`."""
+"""Unit tests for the embedding client and its startup guard (tasks 007, 025). No network."""
 
 import json
+from typing import cast
 
 import httpx
 import pytest
 
 from notekeeper_core.models import ToolError, ToolErrorCode
-from notekeeper_mcp.storage.embedder import EMBED_BATCH_SIZE, EMBEDDING_DIM, EmbeddingClient
+from notekeeper_mcp.storage.embedder import (
+    EMBED_BATCH_SIZE,
+    EMBEDDING_DIM,
+    DimensionMismatchError,
+    EmbeddingClient,
+    guard_dimension,
+)
 
-EMBED_URL = "http://127.0.0.1:6970/v1/embeddings"
+EMBED_URL = "http://127.0.0.1:6971/v1/embeddings"
+MODEL = "qwen3-embedding-0.6b"
 
 
 def _vector(seed: float = 0.1) -> list[float]:
@@ -34,25 +42,46 @@ def _payload(request: httpx.Request) -> dict[str, object]:
     return payload
 
 
-def _client(transport: httpx.AsyncBaseTransport) -> EmbeddingClient:
-    return EmbeddingClient(EMBED_URL, transport=transport)
+def _client(
+    transport: httpx.AsyncBaseTransport,
+    *,
+    document_prefix: str = "",
+    query_prefix: str = "",
+) -> EmbeddingClient:
+    return EmbeddingClient(
+        EMBED_URL,
+        transport=transport,
+        model=MODEL,
+        document_prefix=document_prefix,
+        query_prefix=query_prefix,
+    )
 
 
-async def test_embed_documents_sends_document_prefix() -> None:
+async def test_embed_documents_sends_no_prefix_by_default() -> None:
+    """Qwen3-Embedding names no document prefix; the configured model decides."""
     requests: list[httpx.Request] = []
     vectors = await _client(_recording(requests)).embed_documents(["hello"])
     assert vectors == [_vector()]
     assert str(requests[0].url) == EMBED_URL
     payload = _payload(requests[0])
-    assert payload["input"] == ["search_document: hello"]
-    assert payload["model"] == "nomic-embed-text-v1.5"
+    assert payload["input"] == ["hello"]
+    assert payload["model"] == MODEL
 
 
-async def test_embed_query_sends_query_prefix() -> None:
+async def test_configured_prefixes_are_sent_on_their_own_side() -> None:
+    """nomic's convention: the two prefixes are settings, never interchangeable."""
     requests: list[httpx.Request] = []
-    vector = await _client(_recording(requests)).embed_query("q")
-    assert vector == _vector()
-    assert _payload(requests[0])["input"] == ["search_query: q"]
+    client = _client(
+        _recording(requests),
+        document_prefix="search_document: ",
+        query_prefix="search_query: ",
+    )
+    await client.embed_documents(["hello"])
+    await client.embed_query("q")
+    assert [_payload(request)["input"] for request in requests] == [
+        ["search_document: hello"],
+        ["search_query: q"],
+    ]
 
 
 async def test_empty_document_batch_skips_network() -> None:
@@ -103,12 +132,20 @@ async def test_length_mismatch_raises() -> None:
         await _client(transport).embed_documents(["a", "b"])
 
 
-async def test_wrong_dimension_raises() -> None:
+async def test_wrong_dimension_raises_a_startup_fatal_error() -> None:
+    """Task 025 decision 5: the message names both numbers and the lifespan stops."""
     transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"data": [{"embedding": [0.5] * 512}]})
+        lambda request: httpx.Response(200, json={"data": [{"embedding": [0.5] * 768}]})
     )
-    with pytest.raises(ToolError, match=r"512.*768"):
+    with pytest.raises(DimensionMismatchError, match=r"768.*1024"):
         await _client(transport).embed_query("q")
+
+
+async def test_check_probes_the_configured_model_once() -> None:
+    requests: list[httpx.Request] = []
+    await _client(_recording(requests)).check()
+    assert len(requests) == 1
+    assert _payload(requests[0])["model"] == MODEL
 
 
 async def test_error_message_is_truncated() -> None:
@@ -139,7 +176,7 @@ async def test_no_authorization_header_without_an_api_key() -> None:
 async def test_api_key_is_sent_as_a_bearer_token() -> None:
     requests: list[httpx.Request] = []
     client = EmbeddingClient(
-        EMBED_URL, transport=_recording(requests), api_key="sk-example-not-real"
+        EMBED_URL, transport=_recording(requests), api_key="sk-example-not-real", model=MODEL
     )
     await client.embed_documents(["hello"])
     await client.embed_query("q")  # the same header on every request, both prefixes
@@ -156,3 +193,30 @@ async def test_model_name_is_configurable() -> None:
     )
     await client.embed_query("q")
     assert _payload(requests[0])["model"] == "text-embedding-3-small"
+    assert client.model == "text-embedding-3-small"  # what `index_metadata` records
+
+
+class _WrongDimension:
+    async def check(self) -> None:
+        raise DimensionMismatchError(
+            "Model 'nomic-embed-text-v1.5' returned 768-dimensional vectors, "
+            "but note_chunks.embedding is VECTOR(1024)."
+        )
+
+
+class _DownEmbedder:
+    async def check(self) -> None:
+        raise ToolError("Embedding request failed: connection refused")
+
+
+async def test_guard_dimension_stops_startup_on_a_wrong_model() -> None:
+    """Task 025 decision 5: an index of vectors that do not fit the column is worse
+    than no service, and the message must name both numbers."""
+    with pytest.raises(RuntimeError, match=r"768-dimensional.*VECTOR\(1024\)"):
+        await guard_dimension(cast(EmbeddingClient, _WrongDimension()))
+
+
+async def test_guard_dimension_keeps_serving_with_a_down_embedder() -> None:
+    """A down embedder only means nothing new is indexed (README); only the *shape*
+    of the vectors is fatal, because it corrupts the table."""
+    await guard_dimension(cast(EmbeddingClient, _DownEmbedder()))

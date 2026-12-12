@@ -31,6 +31,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CallToolResult, TextContent
 
 from mcp import ClientSession
+from notekeeper_mcp.storage.embedder import EMBEDDING_DIM
 
 DSN = os.getenv("NK_TEST_DB_DSN", "")
 pytestmark = pytest.mark.skipif(
@@ -38,8 +39,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 DEMO = "# Demo\n\n## Status\n\nIn progress.\n"
-# Any fixed 768-dim vector works: these tests assert wiring, never ranking.
-FIXED_VECTOR = [0.01] * 768
+# Any fixed vector of the column's size works: these tests assert wiring, never ranking.
+FIXED_VECTOR = [0.01] * EMBEDDING_DIM
 
 
 class _StubEmbeddings(BaseHTTPRequestHandler):

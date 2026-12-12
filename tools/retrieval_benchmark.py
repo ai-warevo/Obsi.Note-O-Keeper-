@@ -19,8 +19,8 @@ server over their own protocols, so the layer contracts of `AGENTS.md` §1 hold.
 
 Settings come from the environment, then from `.env` in the working directory:
 `DB_DSN`; `NK_EVAL_LLM_URL`, `NK_EVAL_LLM_MODEL`, `NK_EVAL_LLM_API_KEY` for
-`--generate`; `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_QUERY_PREFIX` for the
-vector-only rank.
+`--generate`; `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_PREFIX_QUERY` for the
+vector-only rank — the same names the MCP server reads, so one `.env` describes both.
 """
 
 from __future__ import annotations
@@ -249,13 +249,25 @@ async def generate(args: argparse.Namespace) -> None:
 
 
 async def _vector_rank(pool: asyncpg.Pool, vector: list[float], path: str) -> int:
-    rank = await pool.fetchval(
-        "SELECT min(r) FROM (SELECT file_path, rank() OVER (ORDER BY embedding <=> $1::vector) AS r "
-        "FROM note_chunks) t WHERE file_path = $2",
+    """Exact place of the note's best chunk among all chunks; 0 when it has none.
+
+    Two plain queries rather than `rank() OVER (ORDER BY embedding <=> …)`: a window over
+    the whole table lets pgvector's HNSW index scan answer it, and that scan under-fetches
+    (it returned *no* row at all for a note the embedder ranks fourth — task 025).
+    """
+    best = await pool.fetchval(
+        "SELECT min(embedding <=> $1::vector) FROM note_chunks WHERE file_path = $2",
         str(vector),
         path,
     )
-    return int(rank or 0)
+    if best is None:
+        return 0
+    closer = await pool.fetchval(
+        "SELECT count(*) FROM note_chunks WHERE embedding <=> $1::vector < $2",
+        str(vector),
+        best,
+    )
+    return int(closer or 0) + 1
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -291,10 +303,7 @@ async def run(args: argparse.Namespace) -> None:
                         embed_url,
                         json={
                             "model": embed_model,
-                            "input": [
-                                env("AI_EMBED_QUERY_PREFIX", "search_query: ")
-                                + question["question"]
-                            ],
+                            "input": [env("AI_EMBED_PREFIX_QUERY") + question["question"]],
                         },
                     )
                     response.raise_for_status()

@@ -28,10 +28,13 @@ from notekeeper_mcp.storage.embedder import EmbeddingClient
 from notekeeper_mcp.storage.repository import (
     delete_file,
     file_sha256,
+    get_embedding_model,
     get_file_sha256,
     list_indexed_files,
+    purge_index,
     purge_missing_files,
     select_chunks_to_embed,
+    set_embedding_model,
     upsert_file_chunks,
 )
 
@@ -71,6 +74,8 @@ class ScanReport:
     purged: int
     # Notes the embedding server refused: skipped, absent from search, next pass retries.
     failed: int = 0
+    # The stored vectors were built by another model, so the whole index was rebuilt.
+    reembedded: bool = False
 
 
 class VaultIndexer:
@@ -132,6 +137,7 @@ class VaultIndexer:
 
     async def reconcile_startup(self) -> ScanReport:
         """Reconcile the index with the disk once, before the watcher starts."""
+        reembedded = await self._reset_index_on_model_change()
         on_disk: dict[str, str] = {}
         for path in iter_vault_files(self._vault_root):
             try:
@@ -161,7 +167,31 @@ class VaultIndexer:
             unchanged=unchanged,
             purged=purged,
             failed=failed,
+            reembedded=reembedded,
         )
+
+    async def _reset_index_on_model_change(self) -> bool:
+        """Purge the index when `AI_EMBED_MODEL` names another model than the stored one.
+
+        Vectors of two models share no space: mixed into one column, every cosine
+        distance is noise. The metadata row is written right after the purge, so a crash
+        mid-scan leaves a model name that matches the (empty or partial) index instead of
+        an index nobody can distinguish from a complete one. `docs/DATABASE.md` §3.
+        """
+        stored = await get_embedding_model(self._pool)
+        if stored == self._embedder.model:
+            return False
+        purged = await purge_index(self._pool)
+        await set_embedding_model(self._pool, self._embedder.model)
+        if purged:
+            log.warning(
+                "embedding model changed (%s -> %s): purged %d indexed file(s), "
+                "re-embedding the whole vault",
+                stored or "none",
+                self._embedder.model,
+                purged,
+            )
+        return bool(purged)
 
 
 class WatcherService:

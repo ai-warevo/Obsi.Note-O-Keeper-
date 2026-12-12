@@ -13,7 +13,7 @@ Design and build an autonomous, Python-based AI knowledge manager split into two
 2. **A thin Telegram client (`notekeeper_bot`)** built on Bot API and `LangGraph` for fast mobile management with Human-in-the-Loop diff reviews, while allowing the exact same MCP server to plug into external agents (including the `smlq_sfw` userbot and local coding IDEs).
 
 ### **A — Action**
-* **Hybrid Search Index (Single Source of Truth + `pgvector`):** Plain `.md` files remain the canonical storage on disk (preserving YAML frontmatter, hierarchical `/`-tags and relative Markdown links; `[[wikilinks]]` only when `VAULT_WIKILINKS=true`). A background file watcher (`watchdog`) tracks changes by content hash, splits notes by headings (`H1`–`H3`), cutting over-long sections so every chunk fits one embedding input, embeds chunks via a local embedding server (`nomic-embed-text-v1.5`), and syncs them into PostgreSQL (`pgvector` + full-text `tsvector`).
+* **Hybrid Search Index (Single Source of Truth + `pgvector`):** Plain `.md` files remain the canonical storage on disk (preserving YAML frontmatter, hierarchical `/`-tags and relative Markdown links; `[[wikilinks]]` only when `VAULT_WIKILINKS=true`). A background file watcher (`watchdog`) tracks changes by content hash, splits notes by headings (`H1`–`H3`), cutting over-long sections so every chunk fits one embedding input, embeds chunks via a local embedding server (`Qwen3-Embedding-0.6B`, 1024 dimensions, multilingual), and syncs them into PostgreSQL (`pgvector` + full-text `tsvector`).
 * **Safe Mutations & Git Synchronization:** Typed MCP tools (`search_vault`, `read_note`, `create_note`, `append_to_note`, `update_section`, `delete_note`) enforce strict vault-root path confinement, per-file write locks, soft deletion into `.trash/`, immediate local Git commits tagged with the calling client's identity, and a serialized background Git remote sync worker.
 * **Two-Component Architecture (FastMCP + LangGraph Telegram Bot):**
   * The server runs over MCP (Streamable HTTP / SSE) using flat, grammar-safe JSON Schemas compatible with `llama.cpp`.
@@ -40,18 +40,20 @@ The `AGENTS.md §4` gate is defined once in the [Makefile](Makefile) and enforce
 * `make ci-deep` — the same against a live database; this is what CI runs. Needs `docker compose up -d postgres` and `export NK_TEST_DB_DSN=postgresql://notekeeper_user:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper_db`. `make test-live` exits non-zero when the variable is unset, so a missing database can never look like a green suite.
   * A local volume created before the `notekeeper_user` / `notekeeper_db` rename keeps its old names (`initdb` runs only on an empty volume): `docker compose down -v` and `up` again, or set `DB_USER` / `DB_NAME` in `.env` to the old values.
 * `make smoke && make smoke-down` — what `smoke-compose` runs: build both images, start `postgres` + `notekeeper-mcp` on an empty vault, wait for `GET /health` = 200 on `:4242`, then list the six registered MCP tools.
-* Evals (`uv run pytest -m eval`) stay local: they need live llama.cpp for the LLM and for embeddings (`:6970`). The LLM defaults to `:6969` / `gemma-3-12b-it`; for Qwen4 prefix the command with `NK_EVAL_LLM_URL=http://127.0.0.1:8081/v1 NK_EVAL_LLM_MODEL=qwen4-35b-a3b NK_EVAL_LLM_API_KEY=<the server's key>`.
+* Evals (`uv run pytest -m eval`) stay local: they need live llama.cpp for the LLM and for embeddings (`:6971`, the `notekeeper-embed` service). The LLM defaults to `:6969` / `gemma-3-12b-it`; for Qwen4 prefix the command with `NK_EVAL_LLM_URL=http://127.0.0.1:8081/v1 NK_EVAL_LLM_MODEL=qwen4-35b-a3b NK_EVAL_LLM_API_KEY=<the server's key>`.
 
 ## Run locally
 
 ```bash
 cp .env.example .env   # once: bot token, allowed user ids, and where the vault is
-make run               # docker compose up -d --build: postgres, notekeeper-mcp, notekeeper-bot
+make run               # docker compose up -d --build: postgres, notekeeper-embed, notekeeper-mcp, notekeeper-bot
 make down              # docker compose down; the database volume is kept (make smoke-down deletes it)
 ```
 
 * **Vault:** `VAULT_ROOT` in `.env`. `uv run python -m notekeeper_mcp` reads that path as is; `make run` bind-mounts the same host path into the MCP container as `/vault` (`VAULT_HOST_PATH` overrides the host path for compose alone). The directory must exist before `make run` and be writable by uid 10001: Docker creates a missing one empty and root-owned, and the MCP then indexes nothing and fails on `git init`. The path is resolved by the Docker daemon, not by your shell: when `docker compose` runs inside a container or against a remote context, set `VAULT_HOST_PATH` to the vault's path in the daemon's own filesystem.
-* **LLM and embeddings** come from an OpenAI-compatible server, started before `make run`: Qwen4-35B-A3B on `:8081` and embeddings on `:6970`. For compose the URLs are fixed at `host.docker.internal:8081` / `:6970` (set in `docker-compose.yml`); for `uv run` they are the `AI_LLM_URL` / `AI_EMBED_URL` of `.env`. `AI_LLM_MODEL` and `AI_API_KEY` in `.env` apply to both; the Qwen4 server answers 401 without its key. Without embeddings the MCP stays healthy but indexes nothing.
+* **The LLM** comes from an OpenAI-compatible server on the host, started before `make run`: Qwen4-35B-A3B on `:8081`. Compose fixes its URL at `host.docker.internal:8081` (`docker-compose.yml`); for `uv run` it is `AI_LLM_URL` in `.env`. `AI_LLM_MODEL` and `AI_API_KEY` in `.env` apply to both; the Qwen4 server answers 401 without its key.
+* **Embeddings are part of the stack:** the `notekeeper-embed` service runs llama.cpp with the GGUF that `EMBED_GGUF_HOST_PATH` + `EMBED_GGUF_FILE` name (a path the Docker daemon sees, like `VAULT_HOST_PATH`), and publishes it on `127.0.0.1:6971`. The MCP container reads it over the compose network at `notekeeper-embed:8080`; `uv run` uses `AI_EMBED_URL` from `.env` (`http://localhost:6971/v1/embeddings`). The model must produce the 1024-dimensional vectors `note_chunks.embedding` holds, and its prefixes go in `AI_EMBED_PREFIX_DOCUMENT` / `AI_EMBED_PREFIX_QUERY` (`docs/DATABASE.md` §3). Changing `AI_EMBED_MODEL` re-embeds the whole vault once on the next start; a restart with the same model indexes nothing.
+* **A wrong dimension or a changed model** is loud, not silent: startup fails with a message naming both numbers when the model's vectors do not fit the column, and the indexer logs `embedding model changed (<old> -> <new>)` before it purges and re-embeds. Without any embeddings the MCP stays healthy but indexes nothing.
 * **Proof that the vault being served is yours** (a wrong or empty mount path is still `healthy`):
 
 ```bash
@@ -81,7 +83,8 @@ Settings come from the environment (`.env` for compose). The ones production mus
 |---|---|---|
 | `TG_BOT_TOKEN`, `TG_ALLOWED_USER_IDS` | bot | required; other users are dropped silently |
 | `AI_LLM_URL`, `AI_LLM_MODEL`, `AI_API_KEY` | bot | chat completions endpoint; it must support `response_format: json_schema` (every model call is one grammar-constrained step). The key is sent as `Authorization: Bearer <key>`; empty keeps the `Bearer local` placeholder a local llama.cpp ignores |
-| `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_API_KEY` | mcp | embeddings endpoint; empty key sends no header. The model must produce 768-dimensional vectors |
+| `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_API_KEY` | mcp | embeddings endpoint; empty key sends no header. The model must produce 1024-dimensional vectors. Changing the model name re-embeds the whole vault once |
+| `AI_EMBED_PREFIX_DOCUMENT`, `AI_EMBED_PREFIX_QUERY` | mcp | that model's prefix convention on each side (empty document prefix for Qwen3-Embedding) |
 | `DB_DSN` | both | the stack's Postgres over its internal hostname |
 | `VAULT_GIT_SYNC_INTERVAL_SEC` | mcp | `pull --rebase` + `push` cadence (default `300`) |
 | `VAULT_ROOT`, `GIT_SSH_COMMAND` | mcp | `/vault` (the container path of the bind mount) and the SSH command that names the deploy key |

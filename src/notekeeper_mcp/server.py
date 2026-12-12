@@ -31,7 +31,7 @@ from notekeeper_core.section_patcher import extract_section
 from notekeeper_mcp.config import load_settings
 from notekeeper_mcp.formatting import _call, client_id, frame_vault_note, render_links
 from notekeeper_mcp.indexer.watcher import VaultIndexer, WatcherService
-from notekeeper_mcp.storage.embedder import EmbeddingClient
+from notekeeper_mcp.storage.embedder import EmbeddingClient, guard_dimension
 from notekeeper_mcp.storage.repository import (
     apply_migrations,
     clamp_limit,
@@ -76,7 +76,10 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
         settings.embed_timeout_sec,
         api_key=settings.ai_embed_api_key,
         model=settings.ai_embed_model,
+        document_prefix=settings.ai_embed_prefix_document,
+        query_prefix=settings.ai_embed_prefix_query,
     )
+    await guard_dimension(embedder)
     indexer = VaultIndexer(pool, embedder, root, wikilinks=settings.vault_wikilinks)
     # Reconcile BEFORE the watcher starts: otherwise observer events race a
     # half-populated index and chunks are embedded twice (task 009 §6).

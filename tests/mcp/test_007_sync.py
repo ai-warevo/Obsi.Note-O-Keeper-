@@ -68,7 +68,7 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     await apply_migrations(DSN, MIGRATIONS)  # schema first: the pool's codec needs `vector`
     pool = await create_pool(DSN)
     try:
-        await pool.execute("TRUNCATE note_chunks, indexed_files")
+        await pool.execute("TRUNCATE note_chunks, indexed_files, index_metadata")
         yield pool
     finally:
         await pool.close()
@@ -164,7 +164,7 @@ async def test_partial_upsert_preserves_unchanged_chunks(pool: asyncpg.Pool) -> 
 
 async def test_upsert_is_atomic_on_bad_embedding(pool: asyncpg.Pool) -> None:
     chunks = chunk_markdown(FILE_PATH, TEXT_3)
-    with pytest.raises(asyncpg.PostgresError, match="768 dimensions"):
+    with pytest.raises(asyncpg.PostgresError, match=f"{EMBEDDING_DIM} dimensions"):
         await upsert_file_chunks(
             pool,
             FILE_PATH,

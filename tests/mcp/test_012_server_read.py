@@ -29,7 +29,10 @@ from notekeeper_mcp import server as server_module
 from notekeeper_mcp.formatting import NOTE_LIMIT, _escape, client_id, frame_vault_note
 from notekeeper_mcp.indexer.watcher import VaultIndexer
 from notekeeper_mcp.server import AppContext, create_server
-from notekeeper_mcp.storage.embedder import EmbeddingClient
+from notekeeper_mcp.storage.embedder import (
+    EMBEDDING_DIM,
+    EmbeddingClient,
+)
 from notekeeper_mcp.vault.git_sync import GitSync
 from notekeeper_mcp.vault.mutator import VaultMutator
 
@@ -82,10 +85,18 @@ def _embedder(seen: list[list[str]]) -> EmbeddingClient:
     def handler(request: httpx.Request) -> httpx.Response:
         batch = [str(text) for text in json.loads(request.content)["input"]]
         seen.append(batch)
-        return httpx.Response(200, json={"data": [{"embedding": [0.5] * 768} for _ in batch]})
+        return httpx.Response(
+            200, json={"data": [{"embedding": [0.5] * EMBEDDING_DIM} for _ in batch]}
+        )
 
     return EmbeddingClient(
-        "http://embed.test/v1/embeddings", transport=httpx.MockTransport(handler)
+        "http://embed.test/v1/embeddings",
+        transport=httpx.MockTransport(handler),
+        model="qwen3-embedding-0.6b",
+        # Configured prefixes, not a model's defaults: only the settings say which side
+        # gets which string (task 025). The assertion below is about that wiring.
+        document_prefix="search_document: ",
+        query_prefix="search_query: ",
     )
 
 
@@ -196,7 +207,7 @@ async def test_search_vault_embeds_with_query_prefix(
         await client.call_tool("search_vault", {"query": "  one  "})
 
     assert harness.embed_inputs == [["search_query: one"]]
-    assert len(search.calls[0]["vector"]) == 768
+    assert len(search.calls[0]["vector"]) == EMBEDDING_DIM
     assert search.calls[0]["text"] == "one"
 
 
@@ -391,7 +402,9 @@ async def test_lifespan_orders_startup_and_teardown(
         db_dsn="postgresql://unused",
         ai_embed_url="http://embed.test",
         ai_embed_api_key="",
-        ai_embed_model="nomic-embed-text-v1.5",
+        ai_embed_model="qwen3-embedding-0.6b",
+        ai_embed_prefix_document="",
+        ai_embed_prefix_query="query: ",
         embed_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
         vault_wikilinks=False,
@@ -436,6 +449,16 @@ async def test_lifespan_orders_startup_and_teardown(
         async def stop(self) -> None:
             events.append("watcher-stop")
 
+    embedder_kwargs: list[dict[str, Any]] = []
+
+    class _Embedder:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            events.append("embedder")
+            embedder_kwargs.append({"args": args, **kwargs})
+
+        async def check(self) -> None:
+            events.append("embed-check")  # the dimension probe: before any indexing
+
     class _Git:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             events.append("git")
@@ -452,6 +475,7 @@ async def test_lifespan_orders_startup_and_teardown(
         "load_settings": lambda: settings,
         "apply_migrations": apply_migrations,
         "create_pool": create_pool,
+        "EmbeddingClient": _Embedder,
         "VaultIndexer": _Indexer,
         "WatcherService": _Watcher,
         "GitSync": _Git,
@@ -466,6 +490,8 @@ async def test_lifespan_orders_startup_and_teardown(
         assert events == [
             "migrations",
             "pool",
+            "embedder",
+            "embed-check",  # a wrong-dimension model must stop startup, not index
             "indexer",
             "reconcile",
             "git",
@@ -476,5 +502,8 @@ async def test_lifespan_orders_startup_and_teardown(
         ]
 
     assert events[-3:] == ["watcher-stop", "sync-exit", "pool-close"]
+    # Settings reach the client unchanged: its prefixes are what the two sides send.
+    assert embedder_kwargs[0]["model"] == settings.ai_embed_model
+    assert embedder_kwargs[0]["query_prefix"] == settings.ai_embed_prefix_query
     assert sql_paths == [server_module.MIGRATIONS_SQL]
     assert sql_paths[0].is_file()  # a wrong `parents[N]` would break every startup

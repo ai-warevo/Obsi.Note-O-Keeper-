@@ -5,6 +5,7 @@ Rows are inserted directly (not via the chunker) so cosine ranks are exact.
 """
 
 import hashlib
+import math
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -41,7 +42,7 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     await apply_migrations(DSN, MIGRATIONS)  # schema first: the pool's codec needs `vector`
     pool = await create_pool(DSN)
     try:
-        await pool.execute("TRUNCATE note_chunks, indexed_files")
+        await pool.execute("TRUNCATE note_chunks, indexed_files, index_metadata")
         yield pool
     finally:
         await pool.close()
@@ -116,6 +117,28 @@ async def test_full_text_only_match_is_not_dropped(pool: asyncpg.Pool) -> None:
     hits = await _search(pool, "needle")
     assert hits[0].file_path == "target.md"
     assert hits[0].score == pytest.approx(1 / 61)
+
+
+async def test_vector_candidates_are_the_true_nearest(pool: asyncpg.Pool) -> None:
+    """The candidate CTE returns the *nearest* rows, not "some rows in distance order".
+
+    This fixture is too regular to force the failure that task 025 found on the real
+    vault, but it pins the contract that broke there: with `row_number() OVER (ORDER BY
+    embedding <=> $1)` inside the candidate CTE, pgvector's HNSW index scan satisfied the
+    window and under-fetched, so the fusion ranked notes the embedder had not found (and
+    dropped ones it had). 120 rows is more than one `hnsw.ef_search` (40) window.
+    """
+    for index in range(120):
+        angle = index * math.pi / 240  # strictly increasing cosine distance to QUERY_VEC
+        await _seed(
+            pool,
+            f"n{index:03}.md",
+            "zzz filler",
+            embedding=_vec(math.cos(angle), math.sin(angle)),
+        )
+    hits = await _search(pool, "zzzqnosuchword", limit=20)
+
+    assert [hit.file_path for hit in hits] == [f"n{index:03}.md" for index in range(20)]
 
 
 async def test_rrf_score_formula(pool: asyncpg.Pool) -> None:

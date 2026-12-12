@@ -25,11 +25,16 @@ from notekeeper_mcp.indexer.watcher import (
     iter_vault_files,
 )
 from notekeeper_mcp.storage.embedder import EMBEDDING_DIM, EmbeddingClient
-from notekeeper_mcp.storage.repository import apply_migrations, create_pool
+from notekeeper_mcp.storage.repository import (
+    apply_migrations,
+    create_pool,
+    get_embedding_model,
+)
 
 DSN = os.getenv("NK_TEST_DB_DSN", "")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "001_init.sql"
-EMBED_URL = "http://127.0.0.1:6970/v1/embeddings"
+EMBED_URL = "http://127.0.0.1:6971/v1/embeddings"
+MODEL = "qwen3-embedding-0.6b"
 TEXT_3 = "# A\n\nalpha\n\n## B\n\nbeta\n\n## C\n\ngamma\n"
 # Triple-quoted on purpose: ruff (RUF001) flags Cyrillic confusables inside escaped strings.
 UNICODE_NOTE = """Проекты/Заметка.md"""
@@ -45,7 +50,7 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     await apply_migrations(DSN, MIGRATIONS)  # schema first: the pool's codec needs `vector`
     pool = await create_pool(DSN)
     try:
-        await pool.execute("TRUNCATE note_chunks, indexed_files")
+        await pool.execute("TRUNCATE note_chunks, indexed_files, index_metadata")
         yield pool
     finally:
         await pool.close()
@@ -54,11 +59,13 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
 class _FakeEmbedder:
     """Counting stand-in for the embedding server: no subclassing, no network."""
 
-    def __init__(self, fail_on: str = "", max_input: int = 0) -> None:
+    def __init__(self, fail_on: str = "", max_input: int = 0, model: str = MODEL) -> None:
         self.batches: list[list[str]] = []
         self._fail_on = fail_on
         self._max_input = max_input
-        self.client = EmbeddingClient(EMBED_URL, transport=httpx.MockTransport(self._handle))
+        self.client = EmbeddingClient(
+            EMBED_URL, transport=httpx.MockTransport(self._handle), model=model
+        )
 
     @property
     def embedded(self) -> list[str]:
@@ -230,6 +237,33 @@ async def test_reconcile_startup_second_pass_is_noop(pool: asyncpg.Pool, tmp_pat
 
     assert report == ScanReport(scanned=3, reindexed=0, unchanged=3, purged=0)
     assert len(fake.batches) == 3
+
+
+async def test_startup_reembeds_the_whole_vault_when_the_model_changed(
+    pool: asyncpg.Pool, tmp_path: Path
+) -> None:
+    """Task 025 decision 3: vectors of two models must never share one column."""
+    _write(tmp_path, "a.md", "# A\n\nalpha\n")
+    _write(tmp_path, "b.md", "# B\n\nbeta\n")
+    await VaultIndexer(pool, _FakeEmbedder().client, tmp_path).reconcile_startup()
+    old_ids = {str(row["id"]) for row in await pool.fetch("SELECT id FROM note_chunks")}
+
+    other = _FakeEmbedder(model="multilingual-e5-base")
+    indexer = VaultIndexer(pool, other.client, tmp_path)
+    report = await indexer.reconcile_startup()
+
+    assert report.reembedded is True
+    assert (report.reindexed, report.unchanged) == (2, 0)  # the hash guard does not apply
+    assert await get_embedding_model(pool) == "multilingual-e5-base"
+    new_ids = {str(row["id"]) for row in await pool.fetch("SELECT id FROM note_chunks")}
+    assert len(new_ids) == 2
+    assert new_ids.isdisjoint(old_ids)  # rebuilt, not re-upserted
+    assert len(other.embedded) == 2
+
+    # Same model again: nothing to rebuild, and the next pass stays a no-op.
+    again = await indexer.reconcile_startup()
+    assert again == ScanReport(scanned=2, reindexed=0, unchanged=2, purged=0)
+    assert len(other.embedded) == 2
 
 
 async def test_reconcile_startup_purges_deleted_files(pool: asyncpg.Pool, tmp_path: Path) -> None:
