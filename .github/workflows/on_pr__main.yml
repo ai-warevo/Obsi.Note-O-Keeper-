@@ -25,17 +25,26 @@ jobs:
   smoke-compose:
     uses: ai-warevo/.github/.github/workflows/reusable__common__smoke_compose.yml@main
     with:
-      up_services: postgres notekeeper-mcp
-      # compose interpolates `${TG_BOT_TOKEN:?}` for the whole file even when the bot
-      # service is not started; use the .env.example placeholders (test_019 checks the shape).
+      # The runner has no GPU and no GGUF files, so the stack's llama.cpp services cannot
+      # start; `--no-deps` is an `up` flag and starts exactly the two services named here
+      # (compose still waits for postgres). Without it, `up` fails on the unhealthy model.
+      up_services: postgres notekeeper-mcp --no-deps
+      # compose interpolates every `${VAR:?}` in the whole file, even for a service it is
+      # not about to start: give the same placeholders `.env.example` does. The GGUF ones
+      # are never mounted (those services stay down); test_019 checks none is missing.
       compose_env: |
         TG_BOT_TOKEN=1234567890:AAF_replace_with_botfather_token
         TG_ALLOWED_USER_IDS=123456789
         VAULT_HOST_PATH=./tmp/ci-vault
+        EMBED_GGUF_HOST_PATH=./tmp/ci-models
+        EMBED_GGUF_FILE=ci.gguf
+        RERANK_GGUF_HOST_PATH=./tmp/ci-models
+        RERANK_GGUF_FILE=ci-rerank.gguf
       # The bind mount must be writable by the image's uid 10001. `chmod` is enough for
       # the non-root runner user; `chown` would need root (sudo on hosted runners only).
       pre_cmd: mkdir -p tmp/ci-vault && chmod 0777 tmp/ci-vault
-      # The vault stays empty: CI has no llama.cpp, so an indexed note would fail embedding.
+      # The vault stays empty, so no note needs embedding: the MCP starts with a degraded
+      # embedder (one warning) and `/health` turns 200, which is what `ready_urls` waits for.
       ready_urls: http://127.0.0.1:4242/health
       # In-process registry check: no DB and no network, same call as test_014.
       verify_cmd: |

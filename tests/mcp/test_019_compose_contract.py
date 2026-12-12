@@ -174,6 +174,22 @@ def test_required_interpolated_vars_fail_fast() -> None:
     assert "${TG_ALLOWED_USER_IDS:?" in bot
 
 
+def test_ci_smoke_provides_every_required_compose_var() -> None:
+    """A `${VAR:?}` guard anywhere in the file also gates the compose smoke, which never
+    starts that service: `docker compose build` interpolates the whole file, so a new
+    required variable (the GGUF ones, tasks 025/026) turns CI red before anything runs."""
+    required = set(re.findall(r"\$\{(\w+):\?", _text(COMPOSE)))
+    assert {"TG_BOT_TOKEN", "EMBED_GGUF_FILE", "RERANK_GGUF_FILE"} <= required
+    callers = [path for path in WORKFLOWS if "reusable__common__smoke_compose" in _text(path)]
+    assert len(callers) == 2  # on_pr__main.yml and on_push__main.yml
+    for path in callers:
+        provided = set(re.findall(r"^\s*([A-Z][A-Z0-9_]*)=", _text(path), re.MULTILINE))
+        assert required <= provided, f"{path.name} misses {sorted(required - provided)}"
+        # The runner has no GPU: the llama.cpp services can only stay down, so the smoke
+        # must not start them (`--no-deps`), and the empty vault keeps `/health` green.
+        assert "up_services: postgres notekeeper-mcp --no-deps" in _text(path)
+
+
 def test_mcp_depends_on_healthy_postgres() -> None:
     services = _services()
     healthy = re.compile(r"postgres:\s*\{\s*condition:\s*service_healthy\s*\}")

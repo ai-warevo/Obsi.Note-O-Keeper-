@@ -18,9 +18,9 @@ test:
 test-live:  # same suite, but the DB-backed part must run: no silent skips in CI
 	@test -n "$$NK_TEST_DB_DSN" || { echo "NK_TEST_DB_DSN is required (docker compose up -d postgres)" >&2; exit 2; }
 	$(UV) pytest -m "not eval" -q
-smoke:  # what the CI smoke job runs
+smoke:  # what the CI smoke job runs: `--no-deps`, so no GPU and no GGUF file is needed
 	docker compose build
-	docker compose up -d postgres notekeeper-mcp
+	docker compose up -d postgres notekeeper-mcp --no-deps
 smoke-down:
 	docker compose down -v
 run:  # the local stack from the working tree: build both images, then start every service
