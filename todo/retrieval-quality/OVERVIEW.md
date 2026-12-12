@@ -239,17 +239,52 @@ five the bot reads.
   unknown`, the known bot answer-policy defect, which also fails on `HEAD` with the
   reranker on).
 
+## After Task 28 (2026-12-12, live compose stack)
+
+* `search_vault` has a **browse mode**: `query` is optional, and an empty query with a
+  `tag` or a `folder` lists notes instead of ranking them - path and opening heading per
+  note, ordered by path, one row per note however many chunks it has, at most `limit`
+  (clamped 1..20). Nothing is embedded, fused or reranked: it is one SQL query
+  (`storage/repository.py`, `_LIST_SQL`) and answers in **2.5 ms p50** on this vault by tag
+  (2.0 ms by folder). With `query`, `tag` and `folder` all empty the tool keeps its
+  `empty_content` error.
+* In browse mode the tag filter matches the tag **and its subtree**, so "есть ли у меня
+  заметки с тегом project?" lists the `project/...` notes; with a query the filter stays
+  exact, as before. Measured on the real vault: `tag=project` -> 8 notes,
+  `tag=type/moc` -> 2, `folder=Projects/` -> the first 20 by path.
+* Why it exists: that question made the model send `search_vault(tag="project")`; the
+  required `query` made the server reject the arguments, and the bot spent two to four
+  model steps inventing a text query instead. The step protocol already sends only
+  non-empty fields (`graph/steps.py`), so the model's first attempt is now the right call,
+  and its `search_vault` prompt line says a tag or a folder alone lists notes.
+* The query path is unchanged, verified rather than assumed: five real questions through
+  `search()` (reranker on, live index) return **rank for rank and score for score** the
+  same rows as `HEAD` (one script, two source trees). `_SEARCH_SQL` and every search
+  parameter are untouched.
+* Tests: `tests/mcp/test_028_browse.py` - 8 DB-backed cases (tag, tag subtree, folder,
+  tag and folder, a multi-chunk note listed once, `limit` counts notes not chunks, an
+  empty query never touches the embedder, all-empty raises `empty_content`).
+  `tests/mcp/test_014_schema_contract.py` now pins `search_vault` as required-free (an
+  all-optional tool omits `required` from its JSON schema; the helper tolerates that).
+* Eval: the tag question is answered after exactly **one** `search_vault` call with an
+  empty `query`; the tool output lists `Projects/Demo.md`; and the spawned server's log
+  carries **no "rejected arguments" line** for it (the log path is now on the eval's
+  `Server` fixture).
+* Gate: `make lint` green; `pytest -m "not eval"` **492 passed** against the live database;
+  evals on Qwen4: **23 of 24** - the one failure is `test_answer_refuses_when_unknown`, the
+  known bot answer-policy defect, which also fails on `HEAD` with the reranker on.
+
 ## Task Plan
 - [x] **Task 24**: Retrieval benchmark, recall@5 and recall@20 on the real vault
 - [x] **Task 25**: Multilingual embedding model, switched by measurement
 - [x] **Task 26**: Reranker, only if the numbers after Task 25 ask for it
 - [x] **Task 27**: Search parameters set by the benchmark
-- [ ] **Task 28**: Browse by tag or folder without a text query (`task_028.md`)
+- [x] **Task 28**: Browse by tag or folder without a text query
 
 ## Progress
 Total tasks: 5
-Completed: 4
-Percentage: 80%
+Completed: 5
+Percentage: 100%
 
 ## Dependencies
 - Task 25 depended on Task 24 and on the model file the owner downloads (external input);
@@ -259,11 +294,11 @@ Percentage: 80%
 - Task 27 is done: every tunable was measured one at a time; none changed. The pool, k,
   the full-text part, a similarity floor, query variants, `hnsw.ef_search` and the notes
   per search are all documented rejections with their numbers.
-- Task 28 depends on nothing and can run at any time.
+- Task 28 is done: browse mode is in `search_vault`, and no task of this plan remains.
 - Task numbering continues the executed backlog 001–023 (removed in `db66a76`): code
   comments and test docstrings cite those numbers.
-- Task directory: `todo/retrieval-quality/` (this file and the open task `task_028.md`;
-  a finished task's file is deleted, its result lives here).
+- Task directory: `todo/retrieval-quality/` (this file; every task's file was deleted
+  once it finished, its result lives here).
 
 ## Risks
 - Task 25's acceptance criterion "recall@5 at least 0.90 on the generated set" was not
@@ -302,3 +337,6 @@ Percentage: 80%
 - The bot answer-policy defect behind the one failing eval (`test_answer_refuses_when_
   unknown`) is unchanged: better retrieval surfaces the note, the bot quotes it while
   refusing. It is a prompt fix outside this plan.
+- Browse mode's tag filter has no index to use: it seq-scans `note_chunks` (1,761 chunks,
+  2.5 ms). Fine at this size; if the vault grows an order of magnitude, index `tags` or
+  narrow the scan before the listing is on a hot path.

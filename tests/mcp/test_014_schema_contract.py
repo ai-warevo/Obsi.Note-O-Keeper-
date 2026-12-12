@@ -42,7 +42,7 @@ EXPECTED_PARAMS: dict[str, dict[str, str]] = {
 }
 
 EXPECTED_REQUIRED: dict[str, list[str]] = {
-    "search_vault": ["query"],
+    "search_vault": [],  # task 028: a tag or a folder alone lists notes
     "read_note": ["path"],
     "create_note": ["path", "content"],
     "append_to_note": ["path", "content"],
@@ -73,7 +73,8 @@ def _properties(tool: Tool) -> dict[str, Any]:
 
 
 def _required(tool: Tool) -> list[str]:
-    return cast(list[str], tool.input_schema["required"])
+    # A tool whose parameters are all optional omits `required` instead of sending `[]`.
+    return cast(list[str], tool.input_schema.get("required", []))
 
 
 def test_all_six_tools_registered(tools: list[Tool]) -> None:

@@ -35,6 +35,9 @@ pytestmark = [
 ]
 
 SEARCH_PROMPT = "какие заметки у меня есть о mcp?"
+# Browse mode (task 028): the shape that used to cost two to four steps, because a tool
+# that required `query` rejected the call the model wanted to make.
+TAG_PROMPT = "есть ли у меня заметки с тегом project?"
 UPDATE_PROMPT = "в Projects/Demo.md замени раздел Status на Done"
 DELETE_PROMPT = "удали заметку Projects/Demo.md"
 CREATE_PROMPT = "создай заметку Ideas/Project.md с идеями для проекта"
@@ -212,6 +215,30 @@ async def test_search_query_selects_search_vault(live: Live) -> None:
     assert _first_call(result)[0] == "search_vault"
     assert set(_executed(result)) <= {"search_vault"}
     assert _read(live, DEMO_REL) == before
+
+
+async def test_tag_question_lists_notes_in_one_search(live: Live) -> None:
+    """A tag alone is a legal `search_vault` (task 028), so one call answers the question.
+
+    Before browse mode the tool required `query`: the call was rejected, the model invented
+    a query and retried. Both halves of that cost are asserted here — the argument shape
+    and the server log line that recorded the rejection.
+    """
+    result = await _turn(live, TAG_PROMPT)
+
+    name, arguments = _first_call(result)
+    assert name == "search_vault"
+    assert str(arguments.get("tag", "")).strip().lstrip("#")
+    assert not str(arguments.get("query", "")).strip()  # the tag, not an invented query
+    assert _executed(result).count("search_vault") == 1
+    assert not set(_executed(result)) & set(DESTRUCTIVE_TOOLS)  # a look-up, never a write
+    listing = _tool_contents(result)[0]
+    assert "Projects/Demo.md" in listing  # a `project/...` note, via the tag's subtree
+    assert "No matching notes." not in listing
+    answer = _final_text(result).strip()
+    assert answer
+    assert answer not in {APOLOGY, MODEL_UNAVAILABLE}
+    assert "rejected arguments" not in live.server.log.read_text(encoding="utf-8")
 
 
 async def test_explicit_section_edit_selects_update_section(live: Live) -> None:

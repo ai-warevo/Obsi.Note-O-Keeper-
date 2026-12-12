@@ -74,10 +74,11 @@ Pool = AsyncConnectionPool[Any]
 
 @dataclass(frozen=True)
 class Server:
-    """The spawned MCP server: where to reach it and which vault it serves."""
+    """The spawned MCP server: where to reach it, which vault it serves, and its log."""
 
     url: str
     vault: Path
+    log: Path
 
 
 @dataclass
@@ -181,7 +182,7 @@ def eval_server(seed_vault: Path, tmp_path: Path) -> Iterator[Server]:
         )
         try:
             _wait_for_port(port, log_path)
-            yield Server(url=f"http://127.0.0.1:{port}/mcp", vault=seed_vault)
+            yield Server(url=f"http://127.0.0.1:{port}/mcp", vault=seed_vault, log=log_path)
         finally:
             proc.terminate()
             with suppress(subprocess.TimeoutExpired):

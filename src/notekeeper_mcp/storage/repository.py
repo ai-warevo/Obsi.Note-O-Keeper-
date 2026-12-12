@@ -80,6 +80,20 @@ ORDER BY score DESC
 LIMIT $5
 """
 
+# Browse mode (`docs/MCP_CONTRACT.md` §1, task 028): a list of notes, not of chunks, so
+# `DISTINCT ON` keeps one row per file — its lowest `chunk_index`, whose `heading_path` is
+# the note's opening heading — and it runs before `LIMIT`, so the limit counts notes.
+# The tag filter matches the tag *and its subtree* (`project` lists `project/...`): tags
+# are hierarchical, so browsing a parent tag must not look empty.
+_LIST_SQL = """
+SELECT DISTINCT ON (file_path) file_path, heading_path
+FROM note_chunks
+WHERE ($1 = '' OR EXISTS (SELECT 1 FROM unnest(tags) AS t WHERE t = $1 OR t LIKE $1 || '/%'))
+  AND ($2 = '' OR file_path LIKE $2 || '%')
+ORDER BY file_path, chunk_index
+LIMIT $3
+"""
+
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
     await register_vector(conn)
@@ -247,6 +261,27 @@ async def hybrid_search(
             snippet=str(row["snippet"]),
             tags=list(row["tags"] or []),
             outgoing_links=list(row["outgoing_links"] or []),
+        )
+        for row in rows
+    ]
+
+
+async def list_notes(
+    pool: asyncpg.Pool, *, tag: str = "", folder: str = "", limit: int = 5
+) -> list[SearchHit]:
+    """Browse mode: up to `limit` matching notes ordered by path, each with its heading.
+
+    `search_vault` reaches here when it has no query, so nothing is embedded and nothing
+    is ranked. The opening heading rides in `snippet`, because it is all a browse result
+    needs, and `score` is not a ranking: the caller takes the rows in the order returned.
+    """
+    rows = await pool.fetch(_LIST_SQL, tag, folder, clamp_limit(limit))
+    return [
+        SearchHit(
+            file_path=str(row["file_path"]),
+            heading_path="",
+            score=0.0,
+            snippet=str(row["heading_path"]),
         )
         for row in rows
     ]

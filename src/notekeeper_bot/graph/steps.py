@@ -46,7 +46,7 @@ _CONTENT_PARAMETER = {
 SYSTEM_PROMPT = """\
 You are the keeper of the user's Obsidian vault: a second brain. The user dumps information into it and pulls it back out by talking to you.
 Every turn you answer with one JSON object that says what to do next:
-- "search_vault" (query, tag, folder, limit): find notes by meaning or keywords.
+- "search_vault" (query, tag, folder, limit): find notes by meaning or keywords; with an empty query it lists the notes that carry a tag or lie in a folder.
 - "read_note" (path, heading): read a note, or only the section under `heading`.
 - "create_note" (path, content, tags_csv): save new information as a new note.
 - "append_to_note" (path, content, heading): add information to an existing note.

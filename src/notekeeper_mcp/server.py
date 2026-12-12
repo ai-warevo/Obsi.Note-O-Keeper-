@@ -148,24 +148,21 @@ def _rel(app: AppContext, path: str) -> str:
 def _register_read_tools(server: MCPServer[AppContext]) -> None:
     """Tool schemas must stay flat (`AGENTS.md` §2): no `list`, `dict`, or `X | None`."""
 
-    @server.tool(description="Hybrid semantic and keyword search across Obsidian notes.")
+    @server.tool(description="Find notes by meaning or keywords, or list notes by tag or folder.")
     async def search_vault(
         ctx: Context[AppContext, Any],
-        query: str,
+        query: str = "",
         tag: str = "",
         folder: str = "",
         limit: int = 5,
     ) -> str:
         async def run() -> str:
-            needle = query.strip()
-            if not needle:
-                raise CoreToolError("Query must not be empty.", code=ToolErrorCode.EMPTY_CONTENT)
             app = ctx.request_context.lifespan_context
             hits = await search(
                 app.pool,
                 app.embedder,
                 app.reranker,
-                needle,
+                query,
                 tag=tag.strip().lstrip("#"),
                 folder=folder.strip(),
                 limit=limit,

@@ -4,13 +4,14 @@ All tools are exposed via `MCPServer` (mcp 2.x) over Streamable HTTP / SSE.
 **Strict Schema Rule:** Every parameter MUST be a flat primitive (`str`, `int`, `bool`, `Literal`) so `llama.cpp` grammar conversion succeeds in `smlq_sfw`.
 
 ## 1. `search_vault`
-* **Description:** `Hybrid semantic and keyword search across Obsidian notes.`
+* **Description:** `Find notes by meaning or keywords, or list notes by tag or folder.`
 * **Parameters:**
-  * `query: str` — Natural language search query.
+  * `query: str = ""` — Natural language search query. Empty = browse mode (see Behavior).
   * `tag: str = ""` — Optional single tag filter without `#` (empty = no filter).
   * `folder: str = ""` — Optional folder prefix filter (e.g. `"Projects/"`).
   * `limit: int = 5` — Max results to return (clamped to `1..20`).
 * **Behavior:** Embeds `AI_EMBED_PREFIX_QUERY + query`, runs RRF hybrid search over twenty candidates, and returns formatted snippets wrapped in `<vault_note>` tags with file paths, heading breadcrumbs, and outgoing links rendered as `[Label](path.md)` (as `[[Target]]` when `VAULT_WIKILINKS=true`). Stored values differ by syntax: a Markdown link is a vault-relative `.md` path (`[MCP](../mcp.md)` in `Areas/it/README.md` → `Areas/mcp.md`), a wikilink is a bare note name that only Obsidian's index can resolve; images, other schemes, non-`.md` targets and anchors contribute nothing. Both shapes live in `note_chunks.outgoing_links` — no migration. When `AI_RERANK_URL` is set, the twenty candidates are re-ordered by a cross-encoder (`/v1/rerank`, see `docs/DATABASE.md` §4) before the top `limit` are returned; the reranker is optional and a missing, slow or wrong-model one leaves the RRF order untouched.
+* **Browse mode:** An empty `query` with a `tag` or a `folder` lists notes instead of scoring them: path and opening heading of each match, ordered by path, one row per note however many chunks it has, at most `limit` rows, and nothing is embedded. There `tag` also matches its subtree, so `tag="project"` lists the `project/...` notes too; with a query the tag filter stays exact. With `query`, `tag` and `folder` all empty the tool returns the `empty_content` error.
 
 ## 2. `read_note`
 * **Description:** `Read full note content or a specific markdown section by heading.`
