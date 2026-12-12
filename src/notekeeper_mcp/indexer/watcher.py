@@ -11,18 +11,18 @@ otherwise the observer's events race a half-populated index and chunks embed twi
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import asyncpg
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
 from notekeeper_core.markdown_ast import chunk_markdown
 from notekeeper_core.models import PathEscapeError, ToolError
 from notekeeper_core.path_jail import MD_SUFFIX, to_vault_relative
+from notekeeper_mcp.indexer.events import _DebounceHandler, _is_excluded
 from notekeeper_mcp.observability import CHUNKS_EMBEDDED, INDEXER_RUNS
 from notekeeper_mcp.storage.embedder import EmbeddingClient
 from notekeeper_mcp.storage.repository import (
@@ -35,24 +35,16 @@ from notekeeper_mcp.storage.repository import (
     upsert_file_chunks,
 )
 
-log = logging.getLogger(__name__)
-
-# `.trash` must never be indexed: `delete_note` moves files there, and trash would
-# resurface deleted notes in search.
-EXCLUDED_DIR_NAMES: frozenset[str] = frozenset({".git", ".obsidian", ".trash"})
 # Flow A step 4: git checkouts and Syncthing bursts collapse into one re-index.
 DEBOUNCE_SEC: float = 0.3
+
+log = logging.getLogger(__name__)
 
 
 def _read_bytes_and_mtime(abs_path: Path) -> tuple[bytes, int]:
     """Sync on purpose: callers hand it to `asyncio.to_thread` (one hop, no blocking)."""
     data = abs_path.read_bytes()
     return data, abs_path.stat().st_mtime_ns
-
-
-def _is_excluded(rel_path: str) -> bool:
-    """True when any *ancestor* segment is a blocked dot-directory."""
-    return not EXCLUDED_DIR_NAMES.isdisjoint(Path(rel_path).parts[:-1])
 
 
 def iter_vault_files(vault_root: Path) -> Iterator[Path]:
@@ -172,46 +164,14 @@ class VaultIndexer:
         )
 
 
-class _DebounceHandler(FileSystemEventHandler):
-    """Forwards vault-relative paths into the loop. Runs on watchdog's OS thread."""
-
-    def __init__(
-        self, loop: asyncio.AbstractEventLoop, root: Path, fire: Callable[[str], None]
-    ) -> None:
-        self._loop = loop
-        self._root = root
-        self._fire = fire
-
-    def on_moved(self, event: FileSystemEvent) -> None:
-        # A rename is a delete of `src_path` plus a create of `dest_path` in one event.
-        self._handle(event)
-        self._emit(event.dest_path)
-
-    def _handle(self, event: FileSystemEvent) -> None:
-        if not event.is_directory:
-            self._emit(event.src_path)
-
-    def _emit(self, raw: bytes | str) -> None:
-        # watchdog annotates paths as `bytes | str`; the inotify observer sends `str`.
-        path = Path(raw.decode(errors="replace") if isinstance(raw, bytes) else raw)
-        if path.suffix.lower() != MD_SUFFIX:
-            return
-        try:
-            rel = to_vault_relative(self._root, path)
-        except PathEscapeError:
-            return
-        if _is_excluded(rel):
-            return
-        self._loop.call_soon_threadsafe(self._fire, rel)
-
-    # Created, modified and deleted events all carry the path in `src_path`.
-    on_created = _handle
-    on_modified = _handle
-    on_deleted = _handle
-
-
 class WatcherService:
-    """Owns the observer thread and the per-path debounce timers."""
+    """Owns the observer thread and the per-path debounce timers.
+
+    A mutation made by this server itself is reported through `note_changed()` rather
+    than left to the observer: filesystem events are not guaranteed for them (see
+    `VaultMutator`). Both sources meet in the same debounce, so a burst still collapses
+    into one re-index, and a path that is gone by then is removed from the index.
+    """
 
     def __init__(self, vault_root: Path, indexer: VaultIndexer) -> None:
         self._vault_root = vault_root
@@ -233,6 +193,20 @@ class WatcherService:
         observer.daemon = True
         observer.start()
         self._observer = observer
+
+    async def note_changed(self, rel: str) -> None:
+        """Tell the watcher that `rel` was changed by this process; returns after the
+        re-index is queued (not finished). No-op when the watcher is not running."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        if _is_excluded(rel):
+            return
+        if loop is asyncio.get_running_loop():
+            self._debounce(rel)
+        else:
+            # Called from another thread's loop: hand it over, never touch the timers here.
+            loop.call_soon_threadsafe(self._debounce, rel)
 
     async def stop(self) -> None:
         """Stop the observer, drop pending timers and await the in-flight re-indexes."""

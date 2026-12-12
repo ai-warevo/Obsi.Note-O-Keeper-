@@ -134,6 +134,9 @@ class _FakeWatcher:
     def start(self) -> None:
         pass
 
+    async def note_changed(self, rel: str) -> None:
+        pass  # the mutator's hook; the wiring itself is covered in tests/mcp
+
     async def stop(self) -> None:
         pass
 

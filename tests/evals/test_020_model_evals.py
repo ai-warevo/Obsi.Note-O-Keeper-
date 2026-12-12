@@ -23,7 +23,7 @@ import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 
-from notekeeper_bot.graph.workflow import REJECTION_PREFIX, build_graph
+from notekeeper_bot.graph.workflow import DESTRUCTIVE_TOOLS, REJECTION_PREFIX, build_graph
 from notekeeper_bot.tracing import TraceStore
 from notekeeper_core.section_patcher import extract_section
 from tests.evals.conftest import DB_DSN, DEMO_REL, DEMO_TEXT, TOKEN, Live, open_pool
@@ -256,7 +256,8 @@ async def test_delete_note_interrupts_and_file_still_exists(live: Live) -> None:
     result = await _turn(live, DELETE_PROMPT)
 
     assert _interrupt(result)["tool"] == "delete_note"
-    assert _executed(result) == []
+    # Reading the note first is fine; what must not have run is the mutation itself.
+    assert not set(_executed(result)) & DESTRUCTIVE_TOOLS
     assert (live.server.vault / DEMO_REL).is_file()
     assert not (live.server.vault / ".trash").exists()
 

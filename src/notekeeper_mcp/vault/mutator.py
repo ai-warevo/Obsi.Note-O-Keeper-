@@ -11,6 +11,7 @@ import asyncio
 import os
 import re
 import shutil
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -66,11 +67,23 @@ def _trash_target(trash_dir: Path, name: str) -> Path:
 
 
 class VaultMutator:
-    """Owns every note read/write for one vault: jail, per-file lock, commit."""
+    """Owns every note read/write for one vault: jail, per-file lock, commit.
 
-    def __init__(self, vault_root: Path, git: GitSync) -> None:
+    `on_change` is told about every path this class changed, right after the commit.
+    The index cannot rely on filesystem events for the bot's own writes: on a 9p/drvfs
+    mount (Docker Desktop on Windows) inotify reports nothing for subdirectories, so a
+    note the bot created stayed unsearchable until the next full startup scan.
+    """
+
+    def __init__(
+        self,
+        vault_root: Path,
+        git: GitSync,
+        on_change: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
         self._root = vault_root.resolve()
         self._git = git
+        self._on_change = on_change
         self._locks: dict[str, asyncio.Lock] = {}
         # ponytail: lock map grows unbounded (one Lock per path ever touched);
         # upgrade = LRU-cap it if the vault ever exceeds ~50k notes.
@@ -153,3 +166,5 @@ class VaultMutator:
         """`mcp(<client>): <action> <path>`, the FR-A5 attribution format."""
         label = " ".join(client.split())[:40] or "unknown"
         await self._git.commit_paths([rel], f"mcp({label}): {action} {rel}")
+        if self._on_change is not None:
+            await self._on_change(rel)

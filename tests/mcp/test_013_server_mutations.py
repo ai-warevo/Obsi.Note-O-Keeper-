@@ -375,3 +375,39 @@ async def test_all_six_contract_tools_have_flat_schemas(harness: _Harness) -> No
 def test_parse_tags_csv_dedupes_case_insensitively_and_drops_long_tags() -> None:
     assert parse_tags_csv("idea, IDEa, #mcp, ,  ," + "x" * 65) == ["idea", "mcp"]
     assert parse_tags_csv("") == []
+
+
+# --- the bot's own writes reach the index without filesystem events -----------------------------------
+
+
+class _RecordingWatcher:
+    """What `server._lifespan` hands to `VaultMutator`: it only records what it is told."""
+
+    def __init__(self) -> None:
+        self.changed: list[str] = []
+
+    async def note_changed(self, rel: str) -> None:
+        self.changed.append(rel)
+
+
+async def test_every_mutation_tells_the_watcher_what_changed(tmp_path: Path) -> None:
+    """On a 9p/drvfs mount (Docker Desktop on Windows) inotify reports nothing for
+    subdirectories, so a note the bot created in a folder stayed unsearchable until
+    the next startup scan. The mutation itself must report the change."""
+    root = tmp_path / "vault"
+    (root / "Ideas").mkdir(parents=True)
+    git = cast(GitSync, SimpleNamespace(commit_paths=_no_commit))
+    watcher = _RecordingWatcher()
+    mutator = VaultMutator(root, git, on_change=watcher.note_changed)
+
+    await mutator.create_note("Ideas/new.md", "# New\n\nfirst draft\n", [], "notekeeper")
+    await mutator.append_text("Ideas/new.md", "more", "", "notekeeper")
+    await mutator.update_section("Ideas/new.md", "New", "replaced", "notekeeper")
+    await mutator.trash_note("Ideas/new.md", "notekeeper")
+
+    # A delete reports the original path: that is what has to leave the index.
+    assert watcher.changed == ["Ideas/new.md"] * 4
+
+
+async def _no_commit(*args: Any, **kwargs: Any) -> None:
+    """`GitSync.commit_paths` stand-in: the git attribution is covered above."""

@@ -43,6 +43,9 @@ DB_DSN = os.getenv("NK_TEST_DB_DSN", "")
 LLM_URL = os.getenv("NK_EVAL_LLM_URL", "http://127.0.0.1:6969/v1")
 EMBED_URL = os.getenv("NK_EVAL_EMBED_URL", "http://127.0.0.1:6970/v1/embeddings")
 LLM_MODEL = os.getenv("NK_EVAL_LLM_MODEL", "gemma-3-12b-it")
+# A server behind `--api-key` answers 401 to the `local` placeholder; the same key the
+# bot sends (`AI_API_KEY`) lets a protected endpoint be evaluated as the bot uses it.
+LLM_API_KEY = os.getenv("NK_EVAL_LLM_API_KEY", os.getenv("AI_API_KEY", "local"))
 
 EXAMPLES_VAULT = Path(__file__).resolve().parents[2] / "examples" / "vault"
 # The two seeds are the shipped fixture, byte for byte (task 022): `Demo.md` is the
@@ -230,7 +233,7 @@ async def live(eval_server: Server) -> AsyncIterator[Live]:
             mcp_url=eval_server.url,
             db_dsn=DB_DSN,
         )  # type: ignore[call-arg]  # pydantic-settings fills the two required fields
-        model = AsyncOpenAI(base_url=LLM_URL, api_key="local", timeout=900.0)
+        model = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY, timeout=900.0)
         yield Live(
             graph=build_graph(model, bridge, tracer, settings, saver),
             model=model,

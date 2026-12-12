@@ -430,6 +430,9 @@ async def test_lifespan_orders_startup_and_teardown(
         def start(self) -> None:
             events.append("watcher-start")
 
+        async def note_changed(self, rel: str) -> None:
+            events.append(f"changed:{rel}")  # the mutator reports to this watcher
+
         async def stop(self) -> None:
             events.append("watcher-stop")
 

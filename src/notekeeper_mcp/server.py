@@ -94,7 +94,9 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
             embedder=embedder,
             indexer=indexer,
             git=git,
-            mutator=VaultMutator(root, git),
+            # The bot's own writes are indexed through the watcher, not left to
+            # filesystem events: see `VaultMutator` for the mount where those never come.
+            mutator=VaultMutator(root, git, on_change=watcher.note_changed),
             wikilinks=settings.vault_wikilinks,
         )
         runtime = app
