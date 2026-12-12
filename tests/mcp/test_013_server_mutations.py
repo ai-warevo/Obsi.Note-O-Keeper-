@@ -28,6 +28,7 @@ from notekeeper_mcp.formatting import client_id
 from notekeeper_mcp.indexer.watcher import VaultIndexer
 from notekeeper_mcp.server import AppContext, create_server, parse_tags_csv
 from notekeeper_mcp.storage.embedder import EmbeddingClient
+from notekeeper_mcp.storage.reranker import RerankClient
 from notekeeper_mcp.vault.git_sync import GitSync
 from notekeeper_mcp.vault.mutator import TRASH_DIR, VaultMutator
 
@@ -88,6 +89,7 @@ async def _build(tmp_path: Path) -> _Harness:
         root=root,
         pool=pool,
         embedder=cast(EmbeddingClient, None),
+        reranker=RerankClient(""),  # these tools never search
         indexer=cast(VaultIndexer, None),
         git=git,
         mutator=VaultMutator(root, git),

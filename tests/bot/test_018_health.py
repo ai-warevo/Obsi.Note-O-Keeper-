@@ -162,6 +162,10 @@ async def test_lifespan_publishes_and_clears_runtime(
         ai_embed_prefix_document="",
         ai_embed_prefix_query="",
         embed_timeout_sec=1.0,
+        ai_rerank_url="",
+        ai_rerank_model="bge-reranker-v2-m3",
+        ai_rerank_api_key="",
+        rerank_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
         vault_wikilinks=False,
     )

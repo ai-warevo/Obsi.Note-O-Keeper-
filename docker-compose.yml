@@ -1,6 +1,6 @@
 # Single PostgreSQL 17 + pgvector database for both `notekeeper_mcp` and `notekeeper_bot`,
-# an embedding server, and the two application services. `docker compose up -d` starts
-# the whole stack.
+# an embedding server, an optional reranker, and the two application services.
+# `docker compose up -d` starts the whole stack.
 # `prometheus` and `grafana` sit behind the `observability` profile:
 # `docker compose --profile observability up -d` opts in (Grafana on 127.0.0.1:3000).
 # `.env` (git-ignored) supplies secrets, names the vault (`VAULT_ROOT`: its host path is
@@ -64,6 +64,44 @@ services:
       retries: 3
     restart: unless-stopped
 
+  notekeeper-rerank:
+    # Cross-encoder that re-orders the twenty candidates `search_vault` found (task 026).
+    # Same pinned llama.cpp image as the embedder; `--reranking` turns on `/v1/rerank`.
+    # `notekeeper-mcp` never waits for it: an absent reranker only costs the fusion order.
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --reranking
+      # bge-reranker is a BERT with a classification head: no mean/last pooling to pick.
+      - -fa
+      - "on"
+      - -m
+      - "/models/${RERANK_GGUF_FILE:?set RERANK_GGUF_HOST_PATH and RERANK_GGUF_FILE in .env}"
+      - --alias
+      # The name `AI_RERANK_MODEL` sends; the sanity check rejects a mismatched model.
+      - ${AI_RERANK_MODEL:-bge-reranker-v2-m3}
+      - -c
+      - "4096"
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+    volumes: ["${RERANK_GGUF_HOST_PATH:?set RERANK_GGUF_HOST_PATH in .env}:/models:ro"]
+    ports: ["127.0.0.1:6972:8080"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
   notekeeper-mcp:
     # `build:` stays for local development; the built image carries the release name,
     # which is also what `.github/workflows/on_wfd__release.yml` pushes to GHCR
@@ -81,6 +119,10 @@ services:
       AI_EMBED_MODEL: ${AI_EMBED_MODEL:-qwen3-embedding-0.6b}
       AI_EMBED_PREFIX_DOCUMENT: ${AI_EMBED_PREFIX_DOCUMENT:-}
       AI_EMBED_PREFIX_QUERY: ${AI_EMBED_PREFIX_QUERY:-}
+      # Set here because the reranker ships with this stack, like the embedder's URL;
+      # `.env`'s is the `uv run` one. Empty means "no reranker": the fusion order.
+      AI_RERANK_URL: http://notekeeper-rerank:8080/v1/rerank
+      AI_RERANK_MODEL: ${AI_RERANK_MODEL:-bge-reranker-v2-m3}
       MCP_HOST: 0.0.0.0
       MCP_PORT: "4242"
       VAULT_GIT_SYNC_INTERVAL_SEC: "300"

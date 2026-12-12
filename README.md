@@ -46,13 +46,14 @@ The `AGENTS.md §4` gate is defined once in the [Makefile](Makefile) and enforce
 
 ```bash
 cp .env.example .env   # once: bot token, allowed user ids, and where the vault is
-make run               # docker compose up -d --build: postgres, notekeeper-embed, notekeeper-mcp, notekeeper-bot
+make run               # docker compose up -d --build: postgres, notekeeper-embed, notekeeper-rerank, notekeeper-mcp, notekeeper-bot
 make down              # docker compose down; the database volume is kept (make smoke-down deletes it)
 ```
 
 * **Vault:** `VAULT_ROOT` in `.env`. `uv run python -m notekeeper_mcp` reads that path as is; `make run` bind-mounts the same host path into the MCP container as `/vault` (`VAULT_HOST_PATH` overrides the host path for compose alone). The directory must exist before `make run` and be writable by uid 10001: Docker creates a missing one empty and root-owned, and the MCP then indexes nothing and fails on `git init`. The path is resolved by the Docker daemon, not by your shell: when `docker compose` runs inside a container or against a remote context, set `VAULT_HOST_PATH` to the vault's path in the daemon's own filesystem.
 * **The LLM** comes from an OpenAI-compatible server on the host, started before `make run`: Qwen4-35B-A3B on `:8081`. Compose fixes its URL at `host.docker.internal:8081` (`docker-compose.yml`); for `uv run` it is `AI_LLM_URL` in `.env`. `AI_LLM_MODEL` and `AI_API_KEY` in `.env` apply to both; the Qwen4 server answers 401 without its key.
 * **Embeddings are part of the stack:** the `notekeeper-embed` service runs llama.cpp with the GGUF that `EMBED_GGUF_HOST_PATH` + `EMBED_GGUF_FILE` name (a path the Docker daemon sees, like `VAULT_HOST_PATH`), and publishes it on `127.0.0.1:6971`. The MCP container reads it over the compose network at `notekeeper-embed:8080`; `uv run` uses `AI_EMBED_URL` from `.env` (`http://localhost:6971/v1/embeddings`). The model must produce the 1024-dimensional vectors `note_chunks.embedding` holds, and its prefixes go in `AI_EMBED_PREFIX_DOCUMENT` / `AI_EMBED_PREFIX_QUERY` (`docs/DATABASE.md` §3). Changing `AI_EMBED_MODEL` re-embeds the whole vault once on the next start; a restart with the same model indexes nothing.
+* **The reranker is in the stack and optional:** `notekeeper-rerank` runs llama.cpp with `bge-reranker-v2-m3` (`RERANK_GGUF_HOST_PATH` + `RERANK_GGUF_FILE`, published on `127.0.0.1:6972`) and re-orders the twenty candidates `search_vault` found. It buys recall: on the 65-question benchmark recall@5 goes from 0.554 (fusion) to 0.631, and it costs about 80 ms p50 per search (P95 158 ms with it, 48 ms without - reported, not hidden: `todo/retrieval-quality/OVERVIEW.md`). Empty `AI_RERANK_URL` turns it off; a reranker that is down, slow, or the wrong model never fails a search — the fusion order is returned, and a model that fails its startup sanity pair is disabled (`docs/DATABASE.md` §4).
 * **A wrong dimension or a changed model** is loud, not silent: startup fails with a message naming both numbers when the model's vectors do not fit the column, and the indexer logs `embedding model changed (<old> -> <new>)` before it purges and re-embeds. Without any embeddings the MCP stays healthy but indexes nothing.
 * **Proof that the vault being served is yours** (a wrong or empty mount path is still `healthy`):
 
@@ -84,6 +85,7 @@ Settings come from the environment (`.env` for compose). The ones production mus
 | `TG_BOT_TOKEN`, `TG_ALLOWED_USER_IDS` | bot | required; other users are dropped silently |
 | `AI_LLM_URL`, `AI_LLM_MODEL`, `AI_API_KEY` | bot | chat completions endpoint; it must support `response_format: json_schema` (every model call is one grammar-constrained step). The key is sent as `Authorization: Bearer <key>`; empty keeps the `Bearer local` placeholder a local llama.cpp ignores |
 | `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_API_KEY` | mcp | embeddings endpoint; empty key sends no header. The model must produce 1024-dimensional vectors. Changing the model name re-embeds the whole vault once |
+| `AI_RERANK_URL`, `AI_RERANK_MODEL`, `AI_RERANK_API_KEY` | mcp | optional `/v1/rerank` endpoint that re-orders the twenty candidates; empty URL = off, and a failed call falls back to the fusion order |
 | `AI_EMBED_PREFIX_DOCUMENT`, `AI_EMBED_PREFIX_QUERY` | mcp | that model's prefix convention on each side (empty document prefix for Qwen3-Embedding) |
 | `DB_DSN` | both | the stack's Postgres over its internal hostname |
 | `VAULT_GIT_SYNC_INTERVAL_SEC` | mcp | `pull --rebase` + `push` cadence (default `300`) |

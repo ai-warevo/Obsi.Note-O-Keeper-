@@ -32,13 +32,9 @@ from notekeeper_mcp.config import load_settings
 from notekeeper_mcp.formatting import _call, client_id, frame_vault_note, render_links
 from notekeeper_mcp.indexer.watcher import VaultIndexer, WatcherService
 from notekeeper_mcp.storage.embedder import EmbeddingClient, guard_dimension
-from notekeeper_mcp.storage.repository import (
-    apply_migrations,
-    clamp_limit,
-    create_pool,
-    delete_file,
-    hybrid_search,
-)
+from notekeeper_mcp.storage.repository import apply_migrations, create_pool, delete_file
+from notekeeper_mcp.storage.reranker import RerankClient
+from notekeeper_mcp.storage.search import search
 from notekeeper_mcp.vault.git_sync import GitSync
 from notekeeper_mcp.vault.mutator import VaultMutator
 
@@ -54,6 +50,7 @@ class AppContext:
     root: Path
     pool: Any  # asyncpg.Pool
     embedder: EmbeddingClient
+    reranker: RerankClient
     indexer: VaultIndexer
     git: GitSync
     mutator: VaultMutator
@@ -80,6 +77,14 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
         query_prefix=settings.ai_embed_prefix_query,
     )
     await guard_dimension(embedder)
+    reranker = RerankClient(
+        settings.ai_rerank_url,
+        settings.rerank_timeout_sec,
+        api_key=settings.ai_rerank_api_key,
+        model=settings.ai_rerank_model,
+    )
+    # Off by default (empty URL); a model that answers garbage is disabled by its pair.
+    await reranker.check()
     indexer = VaultIndexer(pool, embedder, root, wikilinks=settings.vault_wikilinks)
     # Reconcile BEFORE the watcher starts: otherwise observer events race a
     # half-populated index and chunks are embedded twice (task 009 §6).
@@ -95,6 +100,7 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
             root=root,
             pool=pool,
             embedder=embedder,
+            reranker=reranker,
             indexer=indexer,
             git=git,
             # The bot's own writes are indexed through the watcher, not left to
@@ -155,13 +161,14 @@ def _register_read_tools(server: MCPServer[AppContext]) -> None:
             if not needle:
                 raise CoreToolError("Query must not be empty.", code=ToolErrorCode.EMPTY_CONTENT)
             app = ctx.request_context.lifespan_context
-            hits = await hybrid_search(
+            hits = await search(
                 app.pool,
-                await app.embedder.embed_query(needle),
+                app.embedder,
+                app.reranker,
                 needle,
                 tag=tag.strip().lstrip("#"),
                 folder=folder.strip(),
-                limit=clamp_limit(limit),
+                limit=limit,
             )
             if not hits:
                 return "No matching notes."

@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     ai_embed_prefix_query: str = Field(default=QUERY_INSTRUCT)
     embed_timeout_sec: float = Field(default=30.0)
 
+    # Optional cross-encoder that re-orders the twenty candidates `search_vault` finds
+    # (task 026). Empty URL = off, the behaviour of every search before that task. A
+    # dead, slow or wrong model never fails a search: the fusion order is returned.
+    ai_rerank_url: str = Field(default="")
+    ai_rerank_model: str = Field(default="bge-reranker-v2-m3")
+    ai_rerank_api_key: str = Field(default="")
+    rerank_timeout_sec: float = Field(default=1.0)
+
     mcp_host: str = Field(default="0.0.0.0")
     mcp_port: int = Field(default=4242)
 

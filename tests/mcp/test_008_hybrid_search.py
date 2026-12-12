@@ -5,22 +5,26 @@ Rows are inserted directly (not via the chunker) so cosine ranks are exact.
 """
 
 import hashlib
+import json
 import math
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import asyncpg
+import httpx
 import pytest
 
 from notekeeper_core.models import SearchHit
-from notekeeper_mcp.storage.embedder import EMBEDDING_DIM
+from notekeeper_mcp.storage.embedder import EMBEDDING_DIM, EmbeddingClient
 from notekeeper_mcp.storage.repository import (
     apply_migrations,
     clamp_limit,
     create_pool,
     hybrid_search,
 )
+from notekeeper_mcp.storage.reranker import SANITY_QUERY, RerankClient
+from notekeeper_mcp.storage.search import SEARCH_CANDIDATES, search
 
 DSN = os.getenv("NK_TEST_DB_DSN", "")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "001_init.sql"
@@ -31,7 +35,7 @@ QUERY_VEC = [1.0, *([0.0] * (EMBEDDING_DIM - 1))]
 
 
 def _vec(*head: float) -> list[float]:
-    """768-dim vector with explicit leading components and zero padding."""
+    """`EMBEDDING_DIM`-sized vector with explicit leading components and zero padding."""
     return [*head, *([0.0] * (EMBEDDING_DIM - len(head)))]
 
 
@@ -258,3 +262,96 @@ async def test_tags_and_links_are_returned(pool: asyncpg.Pool) -> None:
 async def test_garbage_query_does_not_raise(pool: asyncpg.Pool) -> None:
     await _seed(pool, "A.md", "alpha apple", embedding=_vec(1.0))
     assert await _search(pool, "&& | ! ( ) :* alpha")  # websearch_to_tsquery tolerance
+
+
+def _query_embedder() -> EmbeddingClient:
+    """The real client over a `MockTransport`: it always answers with `QUERY_VEC`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [{"embedding": QUERY_VEC}]})
+
+    return EmbeddingClient(
+        "http://embed.test/v1/embeddings",
+        transport=httpx.MockTransport(handler),
+        model="qwen3-embedding-0.6b",
+    )
+
+
+def _stub_reranker(seen: list[list[str]], favourite: list[str]) -> RerankClient:
+    """A reranker whose order is `favourite`, decided by the note name in each snippet."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        documents = [str(document) for document in body["documents"]]
+        if body["query"] == SANITY_QUERY:  # the startup sanity pair, not a search
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"index": 0, "relevance_score": 4.8},
+                        {"index": 1, "relevance_score": -11.0},
+                    ]
+                },
+            )
+        seen.append(documents)
+        scores = [float(len(favourite) - favourite.index(name)) for name in _names(documents)]
+        results = [{"index": i, "relevance_score": s} for i, s in enumerate(scores)]
+        return httpx.Response(200, json={"results": results})
+
+    return RerankClient(
+        "http://rerank.test/v1/rerank", transport=httpx.MockTransport(handler), model="stub"
+    )
+
+
+def _names(documents: list[str]) -> list[str]:
+    """The note name each seeded snippet carries, in the order the fusion returned them."""
+    known = ["A.md", "B.md", "C.md", "D.md", "E.md"]
+    return [next(name for name in known if name in document) for document in documents]
+
+
+async def _seed_five(pool: asyncpg.Pool) -> None:
+    """Five chunks with distinct distances: the fusion order is A, B, C, D, E."""
+    for index, name in enumerate(["A.md", "B.md", "C.md", "D.md", "E.md"]):
+        # No "alpha" in the content, so only the vector signal ranks these five.
+        await _seed(pool, name, f"note {name}", embedding=_vec(1.0 - index * 0.1))
+
+
+async def test_reranker_reorders_the_whole_pool_not_just_the_limit(
+    pool: asyncpg.Pool,
+) -> None:
+    await _seed_five(pool)
+    seen: list[list[str]] = []
+    reranker = _stub_reranker(seen, favourite=["E.md", "D.md", "C.md", "B.md", "A.md"])
+
+    hits = await search(pool, _query_embedder(), reranker, QUERY, limit=2)
+
+    assert [hit.file_path for hit in hits] == ["E.md", "D.md"]
+    # The cross-encoder saw the pool, not the caller's two rows: ranking a two-row list
+    # could only reorder what the fusion already put on top.
+    assert len(seen) == 1
+    assert len(seen[0]) == len(["A.md", "B.md", "C.md", "D.md", "E.md"])
+    assert SEARCH_CANDIDATES == 20
+
+
+async def test_search_without_a_reranker_is_the_fusion_order(pool: asyncpg.Pool) -> None:
+    await _seed_five(pool)
+
+    off = await search(pool, _query_embedder(), RerankClient(""), QUERY, limit=2)
+    fusion = await hybrid_search(pool, QUERY_VEC, QUERY, limit=2)
+
+    assert [hit.file_path for hit in off] == [hit.file_path for hit in fusion]
+
+
+async def test_a_failing_reranker_returns_the_fusion_order(pool: asyncpg.Pool) -> None:
+    await _seed_five(pool)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("reranker too slow", request=request)
+
+    slow = RerankClient(
+        "http://rerank.test/v1/rerank", transport=httpx.MockTransport(handler), model="stub"
+    )
+    hits = await search(pool, _query_embedder(), slow, QUERY, limit=2)
+    fusion = await hybrid_search(pool, QUERY_VEC, QUERY, limit=2)
+
+    assert [hit.file_path for hit in hits] == [hit.file_path for hit in fusion]

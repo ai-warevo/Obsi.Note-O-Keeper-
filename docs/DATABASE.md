@@ -100,4 +100,11 @@ index when the stored shape differs, and the vault rebuilds the rows.
   neighbour and returned chunks from outside the true top 20, so the fusion re-ranked
   notes the embedder had never found.
 * Merge using RRF with `k = 60`: `score = COALESCE(1.0 / (60 + vec_rank), 0) + COALESCE(1.0 / (60 + fts_rank), 0)`.
+* Re-order the twenty rows with a cross-encoder when `AI_RERANK_URL` is set
+  (`storage/reranker.py` + `storage/search.py`, task 026): llama.cpp's `/v1/rerank`
+  serving `bge-reranker-v2-m3` scores each candidate's **first 400 characters** of
+  snippet against the query, and the top `limit` are returned in that order. The reranker
+  sees the same twenty rows the fusion produced and can only re-order them; with the URL
+  empty, the server down, or a model that fails its sanity check, the RRF order is
+  returned unchanged. Measured on the 65-question benchmark: recall@5 0.554 → 0.631.
 * Return top `limit` (default `5`, max `20`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk (a chunk is at most 1,200 characters, so nothing is cut).

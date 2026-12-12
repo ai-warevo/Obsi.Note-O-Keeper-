@@ -68,11 +68,13 @@ graph TB
     subgraph LocalAI [Local Inference Endpoints]
         LLM[llama.cpp :6969]
         Embed[notekeeper-embed: Qwen3-Embedding-0.6B :6971]
+        Rerank[notekeeper-rerank: bge-reranker-v2-m3 :6972]
     end
 
     Graph -->|AsyncOpenAI Chat Completions| LLM
     Chunker -->|AI_EMBED_PREFIX_DOCUMENT| Embed
     Tools -->|AI_EMBED_PREFIX_QUERY| Embed
+    Tools -->|AI_RERANK_URL, optional| Rerank
 ~~~
 
 ---
@@ -220,7 +222,7 @@ Obsi.Note-O-Keeper/
 2. **Graph Entry (`graph/workflow.py`):** Authorized messages invoke `StateGraph` (`recursion_limit=10`) with `thread_id = str(chat_id)` backed by `AsyncPostgresSaver`.
 3. **LLM Step (`agent_node`):** Sends a static `system` prompt + message history to the LLM (`:6969`) via `AsyncOpenAI` (`max_tokens=1024`, `response_format` = the static JSON step schema of `graph/steps.py`: the model picks one action per call and the graph turns it into `tool_calls`), logging token counts and latency to `llm_traces`.
 4. **Routing & Execution:**
-   * *Safe tools (`search_vault`, `read_note`, `create_note`, `append_to_note`):* Routed to `tools_node` -> `mcp_bridge.py` (`X-Client: notekeeper`) -> `notekeeper_mcp` acquires per-file lock, writes atomically, commits locally under `git_lock`, and returns `<vault_note>`-framed text back to `agent_node`.
+   * *Safe tools (`search_vault`, `read_note`, `create_note`, `append_to_note`):* Routed to `tools_node` -> `mcp_bridge.py` (`X-Client: notekeeper`) -> `notekeeper_mcp` acquires per-file lock, writes atomically, commits locally under `git_lock`, and returns `<vault_note>`-framed text back to `agent_node`. `search_vault` re-orders its twenty fused candidates with the reranker when `AI_RERANK_URL` is set (`storage/search.py`), and falls back to the fusion order when that call fails.
    * *Destructive tools (`update_section`, `delete_note`):* Routed to `review_node` -> fetches current note via `read_note` -> builds unified diff -> calls `langgraph.types.interrupt()`.
 5. **Human-in-the-Loop Resume (`telegram/handlers.py`):**
    * `[✅ Approve]` -> `Command(resume={"action": "approve"})` -> `tools_node` executes mutation in MCP -> `agent_node` summarizes result.

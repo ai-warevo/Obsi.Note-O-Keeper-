@@ -29,10 +29,12 @@ from notekeeper_mcp import server as server_module
 from notekeeper_mcp.formatting import NOTE_LIMIT, _escape, client_id, frame_vault_note
 from notekeeper_mcp.indexer.watcher import VaultIndexer
 from notekeeper_mcp.server import AppContext, create_server
+from notekeeper_mcp.storage import search as search_module
 from notekeeper_mcp.storage.embedder import (
     EMBEDDING_DIM,
     EmbeddingClient,
 )
+from notekeeper_mcp.storage.reranker import RerankClient
 from notekeeper_mcp.vault.git_sync import GitSync
 from notekeeper_mcp.vault.mutator import VaultMutator
 
@@ -59,7 +61,7 @@ class _RecordingMutator:
 
 
 class _SearchRecorder:
-    """Stands in for `repository.hybrid_search`; records the arguments it was given."""
+    """Stands in for `storage.search.hybrid_search`; records the arguments it was given."""
 
     def __init__(self) -> None:
         self.hits: list[SearchHit] = []
@@ -108,6 +110,7 @@ def _build(tmp_path: Path, *, wikilinks: bool = False) -> _Harness:
         root=tmp_path,
         pool=None,
         embedder=_embedder(seen),
+        reranker=RerankClient(""),  # off: these tests are about framing and the jail
         indexer=cast(VaultIndexer, None),
         git=cast(GitSync, None),
         mutator=cast(VaultMutator, mutator),
@@ -135,7 +138,7 @@ def harness(tmp_path: Path) -> _Harness:
 @pytest.fixture
 def search(monkeypatch: pytest.MonkeyPatch) -> _SearchRecorder:
     recorder = _SearchRecorder()
-    monkeypatch.setattr(server_module, "hybrid_search", recorder)
+    monkeypatch.setattr(search_module, "hybrid_search", recorder)
     return recorder
 
 
@@ -406,6 +409,10 @@ async def test_lifespan_orders_startup_and_teardown(
         ai_embed_prefix_document="",
         ai_embed_prefix_query="query: ",
         embed_timeout_sec=1.0,
+        ai_rerank_url="",
+        ai_rerank_model="bge-reranker-v2-m3",
+        ai_rerank_api_key="",
+        rerank_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
         vault_wikilinks=False,
     )
@@ -459,6 +466,16 @@ async def test_lifespan_orders_startup_and_teardown(
         async def check(self) -> None:
             events.append("embed-check")  # the dimension probe: before any indexing
 
+    reranker_kwargs: list[dict[str, Any]] = []
+
+    class _Reranker:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            events.append("reranker")
+            reranker_kwargs.append({"args": args, **kwargs})
+
+        async def check(self) -> None:
+            events.append("rerank-check")  # the sanity pair: before any search uses it
+
     class _Git:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             events.append("git")
@@ -476,6 +493,7 @@ async def test_lifespan_orders_startup_and_teardown(
         "apply_migrations": apply_migrations,
         "create_pool": create_pool,
         "EmbeddingClient": _Embedder,
+        "RerankClient": _Reranker,
         "VaultIndexer": _Indexer,
         "WatcherService": _Watcher,
         "GitSync": _Git,
@@ -492,6 +510,8 @@ async def test_lifespan_orders_startup_and_teardown(
             "pool",
             "embedder",
             "embed-check",  # a wrong-dimension model must stop startup, not index
+            "reranker",
+            "rerank-check",  # the sanity pair, before any search trusts its order
             "indexer",
             "reconcile",
             "git",
@@ -505,5 +525,8 @@ async def test_lifespan_orders_startup_and_teardown(
     # Settings reach the client unchanged: its prefixes are what the two sides send.
     assert embedder_kwargs[0]["model"] == settings.ai_embed_model
     assert embedder_kwargs[0]["query_prefix"] == settings.ai_embed_prefix_query
+    # The reranker reads its own settings: an empty URL is the off switch (task 026).
+    assert reranker_kwargs[0]["args"][0] == settings.ai_rerank_url
+    assert reranker_kwargs[0]["model"] == settings.ai_rerank_model
     assert sql_paths == [server_module.MIGRATIONS_SQL]
     assert sql_paths[0].is_file()  # a wrong `parents[N]` would break every startup

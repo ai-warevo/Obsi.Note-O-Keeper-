@@ -43,9 +43,15 @@ def _services() -> dict[str, str]:
 
 def test_compose_has_core_and_observability_services() -> None:
     services = _services()
-    # `prometheus` and `grafana` exist only behind the profile: plain `up` still
-    # starts the three core services and nothing else.
-    assert {"postgres", "notekeeper-embed", "notekeeper-mcp", "notekeeper-bot"} <= set(services)
+    # `prometheus` and `grafana` exist only behind the profile: plain `up` starts the
+    # core services and nothing else.
+    assert {
+        "postgres",
+        "notekeeper-embed",
+        "notekeeper-rerank",
+        "notekeeper-mcp",
+        "notekeeper-bot",
+    } <= set(services)
     assert {"prometheus", "grafana"} <= set(services)
     for name in ("prometheus", "grafana"):
         assert 'profiles: ["observability"]' in services[name]
@@ -61,6 +67,37 @@ def test_embed_service_is_pinned_and_mounts_the_model() -> None:
     # llama.cpp answers /health only once the model is loaded: that is the condition
     # `notekeeper-mcp` waits for before it starts indexing.
     assert "curl -f http://127.0.0.1:8080/health" in embed
+
+
+def test_rerank_service_is_pinned_and_optional() -> None:
+    """Task 026: the reranker is in the stack, and a dead one never blocks a search."""
+    services = _services()
+    rerank = services["notekeeper-rerank"]
+    assert re.search(r"image: ghcr\.io/ggml-org/llama\.cpp:server-cuda@sha256:[0-9a-f]{64}", rerank)
+    assert "${RERANK_GGUF_HOST_PATH:?" in rerank  # fail fast, like TG_BOT_TOKEN
+    assert ":/models:ro" in rerank
+    assert "--reranking" in rerank  # without it llama.cpp serves no /v1/rerank
+    assert "curl -f http://127.0.0.1:8080/health" in rerank
+    # Optional by contract: the MCP starts without it and falls back to the fusion order.
+    assert "notekeeper-rerank: {" not in services["notekeeper-mcp"]
+
+
+def test_mcp_reads_the_reranker_from_the_stack() -> None:
+    mcp = _services()["notekeeper-mcp"]
+    assert "AI_RERANK_URL: http://notekeeper-rerank:8080/v1/rerank" in mcp
+    # Compose-only URL: `.env`'s localhost one is for `uv run`.
+    assert "6972" not in mcp
+
+
+def test_env_example_documents_the_reranker() -> None:
+    text = _text(ENV_EXAMPLE)
+    for line in (
+        "AI_RERANK_URL=",
+        "AI_RERANK_MODEL=bge-reranker-v2-m3",
+        "RERANK_GGUF_HOST_PATH=",
+        "RERANK_GGUF_FILE=",
+    ):
+        assert line in text
 
 
 def test_mcp_reads_embeddings_from_the_stack() -> None:
