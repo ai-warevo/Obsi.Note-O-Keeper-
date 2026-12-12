@@ -3,7 +3,7 @@
 # `prometheus` and `grafana` sit behind the `observability` profile:
 # `docker compose --profile observability up -d` opts in (Grafana on 127.0.0.1:3000).
 # `.env` (git-ignored) supplies secrets, names the vault (`VAULT_ROOT`: its host path is
-# what gets bind-mounted) and may set `AI_LLM_MODEL`.
+# what gets bind-mounted) and sets `AI_LLM_MODEL` / `AI_API_KEY`.
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -68,8 +68,12 @@ services:
       # starting a bot that silently answers nobody.
       TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
       TG_ALLOWED_USER_IDS: ${TG_ALLOWED_USER_IDS:?set TG_ALLOWED_USER_IDS in .env}
-      AI_LLM_URL: http://host.docker.internal:6969/v1
-      AI_LLM_MODEL: ${AI_LLM_MODEL:-gemma-3-12b-it}
+      # Qwen4-35B-A3B: the llama.cpp server on the host (`:8081`), started before
+      # `make run`. Compose-only URL: the `localhost` in `.env` is for `uv run`. That
+      # server answers 401 without its `--api-key`, hence `AI_API_KEY` from `.env`.
+      AI_LLM_URL: http://host.docker.internal:8081/v1
+      AI_LLM_MODEL: ${AI_LLM_MODEL:-qwen4-35b-a3b}
+      AI_API_KEY: ${AI_API_KEY:-}
       MCP_URL: http://notekeeper-mcp:4242/mcp
       DB_DSN: postgresql://${DB_USER:-notekeeper_user}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper_db}
     ports:

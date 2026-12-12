@@ -40,7 +40,7 @@ The `AGENTS.md §4` gate is defined once in the [Makefile](Makefile) and enforce
 * `make ci-deep` — the same against a live database; this is what CI runs. Needs `docker compose up -d postgres` and `export NK_TEST_DB_DSN=postgresql://notekeeper_user:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper_db`. `make test-live` exits non-zero when the variable is unset, so a missing database can never look like a green suite.
   * A local volume created before the `notekeeper_user` / `notekeeper_db` rename keeps its old names (`initdb` runs only on an empty volume): `docker compose down -v` and `up` again, or set `DB_USER` / `DB_NAME` in `.env` to the old values.
 * `make smoke && make smoke-down` — what `smoke-compose` runs: build both images, start `postgres` + `notekeeper-mcp` on an empty vault, wait for `GET /health` = 200 on `:4242`, then list the six registered MCP tools.
-* Evals (`uv run pytest -m eval`) stay local: they need live llama.cpp on `:6969`/`:6970`.
+* Evals (`uv run pytest -m eval`) stay local: they need live llama.cpp for the LLM and for embeddings (`:6970`). The LLM defaults to `:6969` / `gemma-3-12b-it`; for Qwen4 prefix the command with `NK_EVAL_LLM_URL=http://127.0.0.1:8081/v1 NK_EVAL_LLM_MODEL=qwen4-35b-a3b NK_EVAL_LLM_API_KEY=<the server's key>`.
 
 ## Run locally
 
@@ -51,7 +51,7 @@ make down              # docker compose down; the database volume is kept (make 
 ```
 
 * **Vault:** `VAULT_ROOT` in `.env`. `uv run python -m notekeeper_mcp` reads that path as is; `make run` bind-mounts the same host path into the MCP container as `/vault` (`VAULT_HOST_PATH` overrides the host path for compose alone). The directory must exist before `make run` and be writable by uid 10001: Docker creates a missing one empty and root-owned, and the MCP then indexes nothing and fails on `git init`. The path is resolved by the Docker daemon, not by your shell: when `docker compose` runs inside a container or against a remote context, set `VAULT_HOST_PATH` to the vault's path in the daemon's own filesystem.
-* **LLM and embeddings** come from an OpenAI-compatible server, started before `make run`: for compose at `host.docker.internal:6969` and `:6970` (set in `docker-compose.yml`), for `uv run` at the `AI_LLM_URL` / `AI_EMBED_URL` of `.env`. Without embeddings the MCP stays healthy but indexes nothing.
+* **LLM and embeddings** come from an OpenAI-compatible server, started before `make run`: Qwen4-35B-A3B on `:8081` and embeddings on `:6970`. For compose the URLs are fixed at `host.docker.internal:8081` / `:6970` (set in `docker-compose.yml`); for `uv run` they are the `AI_LLM_URL` / `AI_EMBED_URL` of `.env`. `AI_LLM_MODEL` and `AI_API_KEY` in `.env` apply to both; the Qwen4 server answers 401 without its key. Without embeddings the MCP stays healthy but indexes nothing.
 * **Proof that the vault being served is yours** (a wrong or empty mount path is still `healthy`):
 
 ```bash
