@@ -204,7 +204,7 @@ async def test_search_vault_clamps_limit(harness: _Harness, search: _SearchRecor
     async with _client(harness) as client:
         await client.call_tool("search_vault", {"query": "one", "limit": 99})
 
-    assert search.calls[0]["limit"] == 10
+    assert search.calls[0]["limit"] == 20
 
 
 async def test_search_vault_strips_hash_from_tag(

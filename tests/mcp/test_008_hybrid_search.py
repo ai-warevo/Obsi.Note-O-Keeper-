@@ -86,7 +86,7 @@ async def _search(pool: asyncpg.Pool, text: str = QUERY, **kwargs: object) -> li
 
 async def test_clamp_limit_below_and_above() -> None:
     assert clamp_limit(0) == 1
-    assert clamp_limit(99) == 10
+    assert clamp_limit(99) == 20
     assert clamp_limit(5) == 5
     assert clamp_limit(-3) == 1
 
@@ -175,10 +175,10 @@ async def test_folder_filter_without_trailing_slash_matches_prefix(pool: asyncpg
 
 
 async def test_limit_is_respected_and_clamped(pool: asyncpg.Pool) -> None:
-    for index in range(12):
+    for index in range(22):
         await _seed(pool, f"n{index}.md", "common alpha", embedding=_vec(1.0, float(index) / 100))
     assert len(await _search(pool, limit=2)) == 2
-    assert len(await _search(pool, limit=99)) == 10  # clamped, not 12 or 99
+    assert len(await _search(pool, limit=99)) == 20  # clamped, not 22 or 99
     assert len(await _search(pool, limit=0)) == 1
 
 

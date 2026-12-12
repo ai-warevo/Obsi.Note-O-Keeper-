@@ -9,7 +9,7 @@ All tools are exposed via `MCPServer` (mcp 2.x) over Streamable HTTP / SSE.
   * `query: str` — Natural language search query.
   * `tag: str = ""` — Optional single tag filter without `#` (empty = no filter).
   * `folder: str = ""` — Optional folder prefix filter (e.g. `"Projects/"`).
-  * `limit: int = 5` — Max results to return (clamped to `1..10`).
+  * `limit: int = 5` — Max results to return (clamped to `1..20`).
 * **Behavior:** Embeds `"search_query: " + query`, runs RRF hybrid search, returns formatted snippets wrapped in `<vault_note>` tags with file paths, heading breadcrumbs, and outgoing links rendered as `[Label](path.md)` (as `[[Target]]` when `VAULT_WIKILINKS=true`). Stored values differ by syntax: a Markdown link is a vault-relative `.md` path (`[MCP](../mcp.md)` in `Areas/it/README.md` → `Areas/mcp.md`), a wikilink is a bare note name that only Obsidian's index can resolve; images, other schemes, non-`.md` targets and anchors contribute nothing. Both shapes live in `note_chunks.outgoing_links` — no migration.
 
 ## 2. `read_note`

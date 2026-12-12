@@ -31,9 +31,14 @@ is no such note.
 * For a Russian query the 20th neighbour sits at 0.28–0.29: unrelated Russian notes look
   closer to each other than related English ones do (0.33–0.37). The model is English-only.
 * The 23 evals pass on Qwen4 and did not catch this: their fixture vault has 4 notes.
+* Retrieval benchmark (Task 24, same index, 2026-12-12): 65 questions. Hybrid recall@5
+  0.231, recall@10 0.292, recall@20 0.354, MRR@10 0.219; vector@20 0.323. Actual-language
+  split: Russian 0.156@5 (n = 32), English 0.286@5 (n = 28); probes 2 of 5 in the top 5.
+  The tool is `tools/retrieval_benchmark.py`; the full table is in `task_024.md`.
+  `search_vault` now accepts `limit = 20`, which is what makes hybrid@20 observable.
 
 ## Task Plan
-- [ ] **Task 24**: Retrieval benchmark, recall@5 and recall@20 on the real vault (`task_024.md`)
+- [x] **Task 24**: Retrieval benchmark, recall@5 and recall@20 on the real vault (`task_024.md`)
 - [ ] **Task 25**: Multilingual embedding model, switched by measurement (`task_025.md`)
 - [ ] **Task 26**: Reranker, only if the numbers after Task 25 ask for it (`task_026.md`)
 - [ ] **Task 27**: Search parameters set by the benchmark (`task_027.md`)
@@ -41,8 +46,8 @@ is no such note.
 
 ## Progress
 Total tasks: 5
-Completed: 0
-Percentage: 0%
+Completed: 1
+Percentage: 20%
 
 ## Dependencies
 - Task 25 depends on Task 24 and on the model file the owner downloads (external input).

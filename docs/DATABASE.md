@@ -78,4 +78,4 @@ CREATE INDEX IF NOT EXISTS idx_llm_traces_trace_id ON llm_traces(trace_id);
   1. **Vector CTE:** `ORDER BY embedding <=> $query_vec ASC`
   2. **Full-Text CTE:** `WHERE fts_vector @@ (websearch_to_tsquery('russian', $q) || websearch_to_tsquery('english', $q)) ORDER BY ts_rank_cd(...) DESC`
 * Merge using RRF with `k = 60`: `score = COALESCE(1.0 / (60 + vec_rank), 0) + COALESCE(1.0 / (60 + fts_rank), 0)`.
-* Return top `limit` (default `5`, max `10`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk (a chunk is at most 1,200 characters, so nothing is cut).
+* Return top `limit` (default `5`, max `20`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk (a chunk is at most 1,200 characters, so nothing is cut).

@@ -179,8 +179,8 @@ async def purge_missing_files(pool: asyncpg.Pool, on_disk: Mapping[str, str]) ->
     return stale
 
 
-def clamp_limit(limit: int, lo: int = 1, hi: int = 10) -> int:
-    """`docs/MCP_CONTRACT.md` §1: `limit` is clamped to 1..10 (default 5)."""
+def clamp_limit(limit: int, lo: int = 1, hi: int = 20) -> int:
+    """`docs/MCP_CONTRACT.md` §1: `limit` is clamped to 1..20 (default 5)."""
     return max(lo, min(hi, int(limit)))
 
 
