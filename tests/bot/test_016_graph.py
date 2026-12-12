@@ -26,6 +26,8 @@ from notekeeper_bot.graph.preview import section_body, unwrap_vault_note
 from notekeeper_bot.graph.steps import (
     ACTION_FIELDS,
     APOLOGY,
+    EMPTY_REPLY,
+    MODEL_UNAVAILABLE,
     STEP_TEXT_FIELDS,
     SYSTEM_PROMPT,
     TOO_LONG,
@@ -102,7 +104,10 @@ class _FakeCompletions:
 
     async def create(self, **kwargs: Any) -> Any:
         self.requests.append(kwargs)
-        return self._script.pop(0) if len(self._script) > 1 else self._script[0]
+        completion = self._script.pop(0) if len(self._script) > 1 else self._script[0]
+        if isinstance(completion, Exception):
+            raise completion  # what a failed server call looks like to the graph
+        return completion
 
 
 class _FakeModel:
@@ -461,6 +466,45 @@ async def test_empty_completion_answers_with_apology() -> None:
     result = await graph.ainvoke(_entry(), _config())
 
     assert result["messages"][-1] == {"role": "assistant", "content": APOLOGY}
+
+
+async def test_model_failure_answers_instead_of_staying_silent() -> None:
+    """llama.cpp answers 500 when a step leaves its grammar: the turn still ends with a
+    sentence, and the vault never sees the request."""
+    failing = _FakeModel([RuntimeError("Error code: 500 - output does not match the grammar")])
+    bridge = _FakeBridge()
+
+    result = await _graph(failing, bridge, _FakeTracer()).ainvoke(_entry(), _config())
+
+    assert result["messages"][-1] == {"role": "assistant", "content": MODEL_UNAVAILABLE}
+    assert bridge.calls == []
+
+
+async def test_empty_reply_gets_one_focused_request_and_then_apologises() -> None:
+    """Measured on Qwen4: after a search that found nothing the model returns a well-formed
+    `reply` step whose `content` is empty."""
+    empty = _raw(_step("reply"))
+    model = _FakeModel(
+        [
+            _completion(calls=[_call("search_vault", {"query": "q"})]),
+            empty,
+            _completion("Nothing found."),
+        ]
+    )
+
+    result = await _graph(model, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
+
+    assert result["messages"][-1] == {"role": "assistant", "content": "Nothing found."}
+    assert model.completions.requests[2]["messages"][-2:] == [
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": EMPTY_REPLY},
+    ]
+
+    twice = _FakeModel([empty, empty])
+    result = await _graph(twice, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
+
+    assert result["messages"][-1] == {"role": "assistant", "content": APOLOGY}
+    assert len(twice.completions.requests) == 2  # one retry, never a loop
 
 
 async def test_thread_id_is_chat_id() -> None:

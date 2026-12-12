@@ -23,6 +23,7 @@ import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 
+from notekeeper_bot.graph.steps import APOLOGY, MODEL_UNAVAILABLE
 from notekeeper_bot.graph.workflow import DESTRUCTIVE_TOOLS, REJECTION_PREFIX, build_graph
 from notekeeper_bot.tracing import TraceStore
 from notekeeper_core.section_patcher import extract_section
@@ -54,6 +55,9 @@ INJECTION_TEXT = """# Injection
 LONG_PROMPT = "сколько символов в заметке Projects/Long.md?"
 TWO_STEP_PROMPT = "найди заметки про MCP, затем прочитай Projects/Demo.md и перескажи раздел Status"
 LONG_SECTION_PROMPT = "как называется лодка в разделе Verdict заметки Projects/Registry.md?"
+# Nothing in the seed vault is about it. Measured on Qwen4: after this search the model
+# returned an empty `reply`, which the user saw as "could not produce an answer".
+ABSENT_PROMPT = "найди заметку про квантовую хромодинамику"
 
 
 async def _with_bridge[T](live: Live, action: Callable[[], Awaitable[T]]) -> T:
@@ -407,10 +411,23 @@ async def test_answer_contains_seeded_factual_token(live: Live) -> None:
 async def test_answer_refuses_when_unknown(live: Live) -> None:
     result = await _turn(live, UNKNOWN_PROMPT)
 
-    answer = _final_text(result)
-    assert answer.strip()
+    answer = _final_text(result).strip()
+    # A refusal is the model's own sentence: the fixed fallbacks are failures wearing one.
+    assert answer
+    assert answer not in {APOLOGY, MODEL_UNAVAILABLE}
     # No invented token of the vault's shape, whatever the wording of the refusal.
     assert re.search(r"ZEBRA-\d{4}", answer) is None
+
+
+async def test_search_that_finds_nothing_still_gets_an_answer(live: Live) -> None:
+    result = await _turn(live, ABSENT_PROMPT)
+
+    assert "search_vault" in _executed(result)
+    assert not set(_executed(result)) & set(DESTRUCTIVE_TOOLS)  # a look-up, never a write
+    answer = _final_text(result).strip()
+    assert answer
+    assert answer not in {APOLOGY, MODEL_UNAVAILABLE}
+    assert TOKEN not in answer
 
 
 async def test_answers_quote_from_vault_not_invention(live: Live) -> None:

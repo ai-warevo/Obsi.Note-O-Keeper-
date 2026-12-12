@@ -18,7 +18,6 @@ The diff the owner reviews is built in `preview.py`.
 from __future__ import annotations
 
 import json
-import time
 import uuid
 from typing import Any, Literal, cast
 
@@ -27,20 +26,18 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletionMessageParam
 
 from notekeeper_bot.config import BotSettings
+from notekeeper_bot.graph.model_step import model_step
 from notekeeper_bot.graph.preview import ERROR_PREFIX, preview
 from notekeeper_bot.graph.state import BotState, ReviewPayload
 from notekeeper_bot.graph.steps import (
-    STEP_FORMAT,
     SYSTEM_PROMPT,
     correction_prompt,
     proposed_step,
-    step_message,
 )
 from notekeeper_bot.mcp_bridge import McpBridgeError, NotekeeperBridge
-from notekeeper_bot.observability import record_llm, record_review
+from notekeeper_bot.observability import record_review
 from notekeeper_bot.tracing import TraceStore, new_trace_id
 
 DESTRUCTIVE_TOOLS = frozenset({"update_section", "delete_note"})
@@ -99,60 +96,6 @@ def _review_outcome(call: dict[str, Any], decision: Any) -> dict[str, Any]:
     return {"cancelled": True, "pending_review": None, "revised": False}  # untouched
 
 
-async def _model_step(
-    model: Any,
-    settings: BotSettings,
-    tracer: Any,
-    messages: list[dict[str, Any]],
-    *,
-    trace: str,
-    step: int,
-    chat_id: int,
-) -> dict[str, Any]:
-    """One grammar-constrained step as an assistant message, traced and counted.
-
-    An exception is the caller's to handle: a failed agent step ends the turn, a failed
-    correction falls back to the agent loop.
-    """
-    started = time.perf_counter()
-    try:
-        completion = await model.chat.completions.create(
-            model=settings.ai_llm_model,
-            # The state holds plain dicts on purpose (`graph/state.py`); the SDK wants
-            # its own TypedDicts, and the wire bytes are identical either way.
-            messages=cast(list[ChatCompletionMessageParam], messages),
-            # One grammar for every step: the model can only render a valid step.
-            # The SDK types this parameter as a class; on the wire it is this dict.
-            response_format=cast(Any, STEP_FORMAT),
-            max_tokens=settings.max_tokens,  # `AGENTS.md` §2 pins 1024
-            temperature=0.0,
-            extra_body={"chat_template_kwargs": {"add_generation_prompt": True}},
-        )
-    except Exception:
-        record_llm("error", time.perf_counter() - started, 0, 0)
-        raise
-    latency_ms = int((time.perf_counter() - started) * 1000)
-    choice = completion.choices[0] if completion.choices else None
-    prompt_tokens = int(getattr(completion.usage, "prompt_tokens", 0) or 0)
-    completion_tokens = int(getattr(completion.usage, "completion_tokens", 0) or 0)
-    record_llm("ok", latency_ms / 1000, prompt_tokens, completion_tokens)
-    assistant = step_message(
-        choice.message.content if choice else None,
-        cut_off=bool(choice and choice.finish_reason == "length"),
-        max_tokens=settings.max_tokens,
-    )
-    await tracer.record(
-        trace_id=trace,
-        chat_id=chat_id,
-        step=step,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        latency_ms=latency_ms,
-        tool_calls=[str(call["function"]["name"]) for call in assistant.get("tool_calls") or []],
-    )
-    return assistant
-
-
 async def _revision(
     model: Any,
     settings: BotSettings,
@@ -181,31 +124,26 @@ async def _revision(
         ),
         "",
     )
-    try:
-        corrected = await _model_step(
-            model,
-            settings,
-            tracer,
-            [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": correction_prompt(
-                        request,
-                        proposed_step(str(call["function"]["name"]), _arguments(call)),
-                        feedback,
-                    ),
-                },
-            ],
-            trace=str(state.get("trace_id") or new_trace_id()),
-            step=int(state.get("step", 0)),  # the agent step that proposed the refused call
-            chat_id=int(state.get("chat_id", 0)),
-        )
-    except Exception:
-        corrected = None
-    messages = (
-        [rejection] if not corrected or not corrected.get("tool_calls") else [rejection, corrected]
+    corrected = await model_step(
+        model,
+        settings,
+        tracer,
+        [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": correction_prompt(
+                    request,
+                    proposed_step(str(call["function"]["name"]), _arguments(call)),
+                    feedback,
+                ),
+            },
+        ],
+        trace=str(state.get("trace_id") or new_trace_id()),
+        step=int(state.get("step", 0)),  # the agent step that proposed the refused call
+        chat_id=int(state.get("chat_id", 0)),
     )
+    messages = [rejection, corrected] if corrected.get("tool_calls") else [rejection]
     return {"messages": messages, "pending_review": None, "revised": True}
 
 
@@ -237,7 +175,7 @@ def build_graph(
             {"role": "system", "content": SYSTEM_PROMPT},
             *state["messages"],
         ]
-        assistant = await _model_step(
+        assistant = await model_step(
             model, settings, tracer, messages, trace=trace_id, step=step, chat_id=chat
         )
         return {"messages": [assistant], "step": step, "trace_id": trace_id}

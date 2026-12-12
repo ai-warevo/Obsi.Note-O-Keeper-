@@ -80,10 +80,19 @@ STEP_FORMAT: dict[str, Any] = {
 
 # Fixed strings on purpose: an unusable completion still owes the user an answer.
 APOLOGY = "Sorry, I could not produce an answer. Please try again."
+MODEL_UNAVAILABLE = "Sorry, the model server failed to answer. Please try again."
 TOO_LONG = (
     "The model's answer was cut off by its output limit ({limit} tokens), so nothing was "
     "done. Please send a shorter message."
 )
+# A well-formed `reply` step whose `content` is empty (Qwen4 after a search that found
+# nothing): one request that names the problem returns the answer.
+EMPTY_REPLY = "Your last reply was empty. Answer the user now, with the full answer in `content`."
+
+# The chat template flags sent with every step. Thinking stays on, the template default:
+# asked not to think (`enable_thinking: false`) Qwen4 answered 4 of 4 real turns with an
+# empty `reply`, and with thinking on it answered 4 of 4.
+TEMPLATE_KWARGS: dict[str, Any] = {"add_generation_prompt": True}
 
 
 def _step(content: str) -> dict[str, Any] | None:
@@ -115,7 +124,7 @@ def step_message(
     action = str(step["action"])
     text = str(step.get("content") or "").strip()
     if action == REPLY:
-        return {"role": "assistant", "content": text or APOLOGY}
+        return {"role": "assistant", "content": text}
     arguments: dict[str, Any] = {}
     for field in ACTION_FIELDS[action]:
         # `content` is the step's text whatever the tool calls it; empty fields never
@@ -139,6 +148,11 @@ def step_message(
             }
         ],
     }
+
+
+def is_empty_reply(assistant: dict[str, Any]) -> bool:
+    """A step the model rendered correctly that still says nothing (`graph/model_step.py`)."""
+    return not assistant.get("tool_calls") and not assistant.get("content")
 
 
 # The owner refused a change and said why. Asked again inside the conversation, the
