@@ -23,6 +23,8 @@ from notekeeper_mcp.observability import bind_trace_id, timed_tool
 NOTE_LIMIT = 12_000
 _CLOSE_TAG = "</vault_note>"
 _OPEN_TAG = "<vault_note"
+# Written by `frame_vault_note` alone: it tells the model the note continues beyond the frame.
+_TRUNCATED = "[TRUNCATED]"
 
 
 def render_links(links: list[str], *, wikilinks: bool) -> str:
@@ -55,8 +57,12 @@ def _attr(value: str) -> str:
 
 
 def _escape(text: str) -> str:
-    """A note that contains the delimiters must not be able to end its own quarantine."""
-    return text.replace(_CLOSE_TAG, r"<\/vault_note>").replace(_OPEN_TAG, r"<\vault_note")
+    """A note must be able neither to end its own quarantine nor to claim it was cut short."""
+    return (
+        text.replace(_CLOSE_TAG, r"<\/vault_note>")
+        .replace(_OPEN_TAG, r"<\vault_note")
+        .replace(_TRUNCATED, r"[\TRUNCATED]")
+    )
 
 
 def frame_vault_note(path: str, body: str, heading: str = "", *, limit: int = NOTE_LIMIT) -> str:
@@ -74,7 +80,7 @@ def frame_vault_note(path: str, body: str, heading: str = "", *, limit: int = NO
     escaped = _escape(body)
     text = escaped[:limit]
     if len(escaped) > limit:
-        text += "\n[TRUNCATED]"
+        text += "\n" + _TRUNCATED
     return head + text + tail
 
 
