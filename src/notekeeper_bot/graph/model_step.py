@@ -15,11 +15,11 @@ from openai.types.chat import ChatCompletionMessageParam
 from notekeeper_bot.config import BotSettings
 from notekeeper_bot.graph.steps import (
     APOLOGY,
-    EMPTY_REPLY,
     MODEL_UNAVAILABLE,
+    NUDGE,
     STEP_FORMAT,
     TEMPLATE_KWARGS,
-    is_empty_reply,
+    says_nothing,
     step_message,
 )
 from notekeeper_bot.observability import record_llm
@@ -92,7 +92,7 @@ async def model_step(
 
     A failed call ends the step with a fixed sentence instead of raising: the user is
     owed an answer, never silence, and a correction that failed just carries no call.
-    An empty reply gets one focused request; a second one ends with `APOLOGY`.
+    A step that says nothing gets one focused request; a second one ends with `APOLOGY`.
     """
     request = list(messages)
     for attempt in (1, 2):
@@ -101,8 +101,8 @@ async def model_step(
         )
         if assistant is None:
             return {"role": "assistant", "content": MODEL_UNAVAILABLE}
-        if not is_empty_reply(assistant):
+        if not says_nothing(assistant):
             return assistant
         if attempt == 1:
-            request += [assistant, {"role": "user", "content": EMPTY_REPLY}]
+            request += [assistant, {"role": "user", "content": NUDGE}]
     return {"role": "assistant", "content": APOLOGY}

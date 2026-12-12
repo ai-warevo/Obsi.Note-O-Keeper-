@@ -16,6 +16,7 @@ prompt KV-cache only while the request prefix is byte-identical (`NFR-01`).
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any
 
@@ -85,9 +86,14 @@ TOO_LONG = (
     "The model's answer was cut off by its output limit ({limit} tokens), so nothing was "
     "done. Please send a shorter message."
 )
-# A well-formed `reply` step whose `content` is empty (Qwen4 after a search that found
-# nothing): one request that names the problem returns the answer.
-EMPTY_REPLY = "Your last reply was empty. Answer the user now, with the full answer in `content`."
+# A well-formed `reply` step that carries no text: empty after a search that found
+# nothing, "..." after a successful append (both measured on Qwen4). One request that
+# names the problem returns the real step.
+NUDGE = (
+    "Your last step said nothing. Do now what the user's last message asks for: "
+    "the tool call, or your full answer in `content`."
+)
+_WORD = re.compile(r"[^\W_]")  # a letter or a digit, any script
 
 # The chat template flags sent with every step. Thinking stays on, the template default:
 # asked not to think (`enable_thinking: false`) Qwen4 answered 4 of 4 real turns with an
@@ -150,9 +156,11 @@ def step_message(
     }
 
 
-def is_empty_reply(assistant: dict[str, Any]) -> bool:
-    """A step the model rendered correctly that still says nothing (`graph/model_step.py`)."""
-    return not assistant.get("tool_calls") and not assistant.get("content")
+def says_nothing(assistant: dict[str, Any]) -> bool:
+    """A step the model rendered correctly that still carries no text (`graph/model_step.py`)."""
+    if assistant.get("tool_calls"):
+        return False
+    return _WORD.search(str(assistant.get("content") or "")) is None
 
 
 # The owner refused a change and said why. Asked again inside the conversation, the

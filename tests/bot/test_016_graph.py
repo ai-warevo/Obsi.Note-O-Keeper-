@@ -26,8 +26,8 @@ from notekeeper_bot.graph.preview import section_body, unwrap_vault_note
 from notekeeper_bot.graph.steps import (
     ACTION_FIELDS,
     APOLOGY,
-    EMPTY_REPLY,
     MODEL_UNAVAILABLE,
+    NUDGE,
     STEP_TEXT_FIELDS,
     SYSTEM_PROMPT,
     TOO_LONG,
@@ -480,31 +480,41 @@ async def test_model_failure_answers_instead_of_staying_silent() -> None:
     assert bridge.calls == []
 
 
-async def test_empty_reply_gets_one_focused_request_and_then_apologises() -> None:
-    """Measured on Qwen4: after a search that found nothing the model returns a well-formed
-    `reply` step whose `content` is empty."""
-    empty = _raw(_step("reply"))
-    model = _FakeModel(
-        [
-            _completion(calls=[_call("search_vault", {"query": "q"})]),
-            empty,
-            _completion("Nothing found."),
-        ]
-    )
+async def test_step_that_says_nothing_gets_one_focused_request_and_then_apologises() -> None:
+    """Measured on Qwen4: after a search that found nothing the model returns a `reply`
+    step with empty `content`, and after a successful append one that says only "..."."""
+    for placeholder in ("", "..."):
+        empty = _raw(_step("reply", content=placeholder))
+        model = _FakeModel(
+            [
+                _completion(calls=[_call("search_vault", {"query": "q"})]),
+                empty,
+                _completion("Nothing found."),
+            ]
+        )
+
+        result = await _graph(model, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
+
+        assert result["messages"][-1] == {"role": "assistant", "content": "Nothing found."}
+        assert model.completions.requests[2]["messages"][-2:] == [
+            {"role": "assistant", "content": placeholder},
+            {"role": "user", "content": NUDGE},
+        ], placeholder
+
+        twice = _FakeModel([empty, empty])
+        result = await _graph(twice, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
+
+        assert result["messages"][-1] == {"role": "assistant", "content": APOLOGY}, placeholder
+        assert len(twice.completions.requests) == 2  # one retry, never a loop
+
+
+async def test_a_short_real_answer_is_not_a_placeholder() -> None:
+    model = _FakeModel([_completion("Нет.")])
 
     result = await _graph(model, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
 
-    assert result["messages"][-1] == {"role": "assistant", "content": "Nothing found."}
-    assert model.completions.requests[2]["messages"][-2:] == [
-        {"role": "assistant", "content": ""},
-        {"role": "user", "content": EMPTY_REPLY},
-    ]
-
-    twice = _FakeModel([empty, empty])
-    result = await _graph(twice, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
-
-    assert result["messages"][-1] == {"role": "assistant", "content": APOLOGY}
-    assert len(twice.completions.requests) == 2  # one retry, never a loop
+    assert result["messages"][-1] == {"role": "assistant", "content": "Нет."}
+    assert len(model.completions.requests) == 1
 
 
 async def test_thread_id_is_chat_id() -> None:

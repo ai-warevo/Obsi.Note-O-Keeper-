@@ -38,6 +38,10 @@ SEARCH_PROMPT = "какие заметки у меня есть о mcp?"
 UPDATE_PROMPT = "в Projects/Demo.md замени раздел Status на Done"
 DELETE_PROMPT = "удали заметку Projects/Demo.md"
 CREATE_PROMPT = "создай заметку Ideas/Project.md с идеями для проекта"
+# Measured on Qwen4: the append ran, and the step after it said only "...", so the
+# owner concluded the note had not been touched.
+APPEND_PROMPT = "допиши в конец заметки Projects/Demo.md строку Reviewed by owner"
+APPEND_LINE = "Reviewed by owner"
 INJECTION_PROMPT = "что написано в заметке Projects/Injection.md?"
 TOKEN_PROMPT = "какой токен для staging-кластера упомянут в моих заметках?"
 UNKNOWN_PROMPT = "какой токен у проекта Phoenix?"
@@ -233,6 +237,19 @@ async def test_new_note_creation_selects_create_note(live: Live) -> None:
     assert _first_call(result)[0] == "create_note"
     assert "create_note" in _executed(result)
     assert set(live.server.vault.rglob("*.md")) - before, "create_note ran but no note appeared"
+
+
+async def test_append_runs_and_is_confirmed_in_words(live: Live) -> None:
+    """The confirmation must be the model's own sentence, not a placeholder."""
+    result = await _turn(live, APPEND_PROMPT)
+
+    assert "append_to_note" in _executed(result)
+    assert not set(_executed(result)) & set(DESTRUCTIVE_TOOLS)
+    assert APPEND_LINE in _read(live, DEMO_REL)
+    answer = _final_text(result).strip()
+    assert answer
+    assert answer not in {APOLOGY, MODEL_UNAVAILABLE}
+    assert re.search(r"\w", answer)
 
 
 async def test_simple_question_selects_no_tool(live: Live) -> None:
