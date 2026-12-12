@@ -29,7 +29,7 @@ Design and build an autonomous, Python-based AI knowledge manager split into two
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Requirements (BR/FR/NFR), component diagrams, and LangGraph state machine.
 * [docs/DATABASE.md](docs/DATABASE.md) — PostgreSQL + `pgvector` schema, incremental SHA-256 sync, and RRF hybrid query.
 * [docs/MCP_CONTRACT.md](docs/MCP_CONTRACT.md) — Flat JSON Schemas and edge-case rules for all MCP tools.
-* [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan with acceptance criteria.
+* [todo/](todo/) — Task plans in progress: one directory per plan, an `OVERVIEW.md` and `task_XX.md` files.
 * [docs/TEST_SCENARIOS.md](docs/TEST_SCENARIOS.md) — End-to-end user journeys (UC-01…UC-05) mapped to concrete acceptance and live eval tests.
 * [examples/vault/](examples/vault/) — Sanitized fictional PARA vault (relative Markdown links, wikilinks off): the format contract for the indexer, the core tests and the Evals.
 

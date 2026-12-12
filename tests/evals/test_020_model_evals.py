@@ -1,4 +1,4 @@
-"""Live-model regression suite: the four axes of `docs/ROADMAP.md` Phase 4 bullet 6.
+"""Live-model regression suite: the four axes of `AGENTS.md` §2 (Step-Level Tracing & Evals).
 
 Opt-in on purpose: every test needs a live `llama.cpp` (`:6969`), a live embeddings
 server (`:6970`), PostgreSQL (`NK_TEST_DB_DSN`) and a real `notekeeper_mcp` subprocess
