@@ -150,37 +150,140 @@ five the bot reads.
   `notekeeper_test` database at once; run alone it passed twice in a row here, and `HEAD`
   without this task passed three times once nothing else was writing to that database.
 
+## After Task 27 (2026-12-12, live compose stack)
+
+* One parameter per benchmark run, on the same 65 questions, against the real index.
+  The replay reads the shipped `_SEARCH_SQL` out of `storage/repository.py` at run time
+  and only substitutes the knob; before measuring, it reproduced the live MCP run of
+  task 026 **rank for rank** (0.631 / 0.723 / 0.846 / 0.494), so a delta below is the
+  parameter and not the harness. The table's "recall before/after" is the metric the
+  knob moves: r@5 for ranking knobs, "the note is among the notes returned" for the
+  limit (a limit cannot change r@5 by construction). **No tunable changed**: the one that
+  cleared the recall bar failed the gate, and the rest did not clear the bar. That is the
+  task's decision, not an omission.
+
+  | parameter | before | after | recall before | recall after | cost | decision |
+  |---|---|---|---|---|---|---|
+  | notes per search | 5 | 8 | 0.631 | 0.708 | +309 prompt tokens p50 (+408 mean); extra slots mostly repeat a note | rejected (gate) |
+  | candidate pool | 20 | 50 | 0.631 | 0.615 | 3x the reranker's latency (75 -> 240 ms p50) | rejected |
+  | RRF k | 60 | 10 | 0.631 (rerank) / 0.554 (fusion) | 0.615 / 0.554 | - | rejected |
+  | full-text part | OR | AND | 0.631 / 0.554 | 0.615 / 0.569 | - | rejected |
+  | similarity floor | none | 0.20-0.50 | 0.631 | not separable | - | rejected |
+  | query variants, shape one | owner's wording | fused with English keywords | 0.631 | 0.646 (en 0.700 -> 0.633, probes 0.800 -> 1.000) | +1 embedding +1 fusion SQL per search | rejected |
+  | `hnsw.ef_search` | 40 (planner default, unused) | unchanged | - | not on the product path | - | not changed |
+
+* **Notes per search 5 -> 8 (rejected, although it wins on recall).** The note the
+  question asks about is among the returned frames for 41 of 65 questions at five and 46
+  of 65 at eight: **+7.7 points**, verified through the live MCP tool itself (`limit=8`,
+  46/65), not only derived from ranks. The cost is context on every search step, measured
+  by tokenizing the actual tool output with the bot's own Qwen4 `/tokenize`: 554 -> 973
+  tokens p50 (mean +408, max +972) in an 8,192-token window. Two measurements sink the
+  change:
+  * the extra slots mostly **repeat a note already returned**. The top five hold 4.0
+    distinct notes on average and the top eight 6.1; 45 of the 65 questions return fewer
+    than eight distinct notes at limit eight. A larger limit buys chunk slots, not notes,
+    for most searches - so the +7.7 is a chunk-position gain, not a distinct-note gain.
+  * in the **shipped configuration (reranker on)** the bigger result makes Qwen4 render
+    one empty step on the eval's "what notes do I have about mcp" turn: the NUDGE retry
+    answers it, step 2 is logged twice (two LLM calls for one step), the turn costs +6.8 s,
+    and `test_every_eval_step_is_traced` fails its `[1..n]` assertion deterministically
+    (3 of 3 runs). The same eval passes 3 of 3 at five notes, and with the reranker off
+    the eight-note run passes too; the failure is the reranker-on combination. A change
+    does not ship over a red gate, so the default stays 5.
+  * the real fix the numbers point at is **one hit per note** (dedupe repeated paths
+    before taking `limit`), not a bigger limit. Measured on the same pools: dedupe over
+    the fusion-only path moves r@5 0.554 -> 0.631 (+7.7) but leaves the reranked path at
+    0.631, so it fails the reranked lock as well; it is a correctness change with its own
+    measurement, not a tunable, and is left as a follow-up (Risks).
+* **Candidate pool 20 -> 50 (rejected).** Recall@5 falls to 0.615: the fusion still
+  hands the reranker all of its rows, and forty more candidates give it more distractors
+  to rank above the true note (one question moves 5 -> 9). The pool only exists when a
+  reranker is configured; the fusion-only deployment is unaffected either way. Fifty
+  documents also cost the reranker about 3x its latency (75 -> 240 ms p50, measured).
+* **k = 60 -> 10 (rejected).** With the reranker on, k changes only *which* twenty of
+  the up-to-forty fused rows are reranked; one question moved 5 -> 11 and recall@5 fell
+  to 0.615. With the reranker off, recall@5 and recall@10 are identical (0.554 / 0.708)
+  and one rank shifts 16 -> 17. `k = 60` stays, as documented.
+* **Full-text OR -> AND (rejected).** A stricter match starves the pool: two C# questions
+  whose only candidates came from the full-text side fall from ranks 5 and 7 to 18, and
+  recall@5 drops to 0.615 with the reranker on. The fusion-only deployment gains +1.5
+  points (0.554 -> 0.569, one question), below the three-point bar, so the two configs
+  stay as today.
+* **Similarity floor (rejected).** Qwen3-Embedding's distances do not separate the
+  relevant note from noise: the target's best chunk sits at p50 0.468 and another note's
+  best at 0.462, and in 40 of 65 questions an unrelated note is *closer* than the target.
+  A floor of 0.5 would keep the target for 39 of 65 questions and clip the 20th
+  neighbour in only 12, i.e. it removes relevant rows and almost no noise. Nothing to
+  threshold; no floor added.
+* **Query variants, shape one (rejected).** Fusing the owner's wording with a Qwen4-written
+  English keyword variant (the cheap shape: no extra model call, both wordings in one
+  `query`) gives r@5 0.646 vs 0.631 (**+1.5 points, below the bar**), while English
+  questions lose: 0.700 -> 0.633, two of thirty drop out of the top five. Russian and
+  the cross-lingual probes gain (0.571 -> 0.657; probes 0.800 -> 1.000, one of five), and
+  MRR@10 rises 0.494 -> 0.536, but the English regression and the extra embedding plus
+  fusion SQL (~90 ms per search) are not worth 1.5 points. The English keywords alone
+  (variant-only) tie at 0.631@5 with a worse MRR (0.448): the multilingual embedder
+  already handles the owner's wording, so the owner's "prompt rewriter" question is
+  answered "no" at this model. Shape two (a separate rewriter call) is not tried:
+  decision 5 allows it only on a gain shape one did not show.
+* **`hnsw.ef_search` (not changed).** The product query plans as a **Seq Scan** over
+  1,761 chunks, which is exact, so the setting is not on the product path and the
+  benchmark cannot measure it. The latent risk is real, though: forcing the index path
+  shows the planner default (40) returns 40 exact-top-20 chunks short over the 65
+  questions, 100 returns 1 short, 200 is exact. The value is left untouched - a change
+  today would be unmeasured - and recorded under Risks: when this vault outgrows the
+  seq-scan plan, set `hnsw.ef_search` before the planner switches to the index.
+* Gate: `make lint` green; `pytest -m "not eval"` 484 passed against the live database;
+  evals on Qwen4: 21 of 23 with the eight-note default (refusal defect + the retry trace),
+  22 of 23 at the reverted state (the remaining failure is `test_answer_refuses_when_
+  unknown`, the known bot answer-policy defect, which also fails on `HEAD` with the
+  reranker on).
+
 ## Task Plan
 - [x] **Task 24**: Retrieval benchmark, recall@5 and recall@20 on the real vault
 - [x] **Task 25**: Multilingual embedding model, switched by measurement
 - [x] **Task 26**: Reranker, only if the numbers after Task 25 ask for it
-- [ ] **Task 27**: Search parameters set by the benchmark (`task_027.md`)
+- [x] **Task 27**: Search parameters set by the benchmark
 - [ ] **Task 28**: Browse by tag or folder without a text query (`task_028.md`)
 
 ## Progress
 Total tasks: 5
-Completed: 3
-Percentage: 60%
+Completed: 4
+Percentage: 80%
 
 ## Dependencies
 - Task 25 depended on Task 24 and on the model file the owner downloads (external input);
   the file is now part of the stack (`EMBED_GGUF_HOST_PATH` + `EMBED_GGUF_FILE`).
 - Task 26 is done: its opening condition held (recall@20 0.846 vs recall@5 0.554),
   and the reranker now owns that gap as far as a re-order can (0.631@5).
-- Task 27 depends on Task 25 and is now the only open measurement: the fusion still
-  retrieves exactly twenty candidates and `hnsw.ef_search` is untouched.
+- Task 27 is done: every tunable was measured one at a time; none changed. The pool, k,
+  the full-text part, a similarity floor, query variants, `hnsw.ef_search` and the notes
+  per search are all documented rejections with their numbers.
 - Task 28 depends on nothing and can run at any time.
 - Task numbering continues the executed backlog 001–023 (removed in `db66a76`): code
   comments and test docstrings cite those numbers.
-- Task directory: `todo/retrieval-quality/` (this file and the open tasks
-  `task_027.md`, `task_028.md`; a finished task's file is deleted, its result lives here).
+- Task directory: `todo/retrieval-quality/` (this file and the open task `task_028.md`;
+  a finished task's file is deleted, its result lives here).
 
 ## Risks
 - Task 25's acceptance criterion "recall@5 at least 0.90 on the generated set" was not
   reachable with a 0.6B embedder: the measured ceiling is 0.533@5 / 0.850@20, and a
   better wording or prefix moved it by one question, not by 30 points. The criterion is
-  replaced by the numbers above; the remaining gap is the candidate stage (Task 26) and
-  the search parameters (Task 27: the 20-candidate pool, `hnsw.ef_search`).
+  replaced by the numbers above; the remaining gap was the candidate stage (Task 26) and
+  the search parameters (Task 27), and both are now measured: the pool is exact and
+  enlarging it does not help, the reranker owns the rest.
+- `search_vault` returns chunks, not notes: the top five hold 4.0 distinct notes on
+  average. That is why raising `limit` buys chunk slots rather than recall. A dedupe of
+  repeated `file_path` values before taking `limit` is the measured next lever (fusion-
+  only r@5 0.554 -> 0.631, reranked unchanged at 0.631, so it needs its own decision);
+  it is a correctness change, not a tunable, and has its own task decision.
+- The rejected eight-note default would spend about 300 more prompt tokens per search
+  step (554 -> 973 p50) and trips the trace eval; the context budget stays as it is until
+  the dedupe question is answered.
+- `hnsw.ef_search` is a latent risk, not a measured one: the query seq-scans 1,761
+  chunks today, so the default 40 is unused, but a larger vault can flip the plan and
+  lose candidates. Set it (100 is one chunk short of exact, 200 exact) when the vault or
+  the plan changes, and re-run the benchmark.
 - Qwen4 holds about 14.9 of 16.4 GB of VRAM; the 0.6B embedder (~640 MB, Q8_0) fits
   beside it and answers in ~40 ms. A larger embedder or a reranker would go on CPU, and
   its latency must be measured, not assumed.
